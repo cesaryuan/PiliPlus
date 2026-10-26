@@ -1,23 +1,26 @@
+import 'package:PiliPlus/common/widgets/custom_icon.dart';
+import 'package:PiliPlus/common/widgets/stateful_builder.dart';
 import 'package:PiliPlus/models/common/account_type.dart';
 import 'package:PiliPlus/pages/setting/models/model.dart';
 import 'package:PiliPlus/utils/accounts.dart';
+import 'package:PiliPlus/utils/accounts/account.dart';
 import 'package:PiliPlus/utils/accounts/api_type.dart';
-import 'package:flutter/material.dart';
-import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
+import 'package:PiliPlus/utils/login_utils.dart';
+import 'package:flutter/services.dart';
 import 'package:get/get.dart';
+import 'package:material_ui/material_ui.dart' hide StatefulBuilder;
 
 List<SettingsModel> get privacySettings => [
   NormalModel(
-    onTap: (context, setState) {
-      if (!Accounts.main.isLogin) {
-        SmartDialog.showToast('登录后查看');
-        return;
-      }
-      Get.toNamed('/blackListPage');
-    },
+    onTap: (context, setState) => Get.toNamed('/blackListPage'),
     title: '黑名单管理',
     subtitle: '已拉黑用户',
     leading: const Icon(Icons.block),
+  ),
+  const NormalModel(
+    title: 'buvid设置',
+    leading: Icon(CustomIcons.identifier_circle),
+    onTap: _showBuvidDialog,
   ),
   NormalModel(
     onTap: (context, setState) {
@@ -25,8 +28,10 @@ List<SettingsModel> get privacySettings => [
         context: context,
         builder: (context) => AlertDialog(
           title: const Text('账号模式详情'),
-          content: SingleChildScrollView(
-            child: _getAccountDetail(context),
+          content: SelectionArea(
+            child: SingleChildScrollView(
+              child: _getAccountDetail(context),
+            ),
           ),
           actions: [
             TextButton(
@@ -44,20 +49,100 @@ List<SettingsModel> get privacySettings => [
 ];
 
 Widget _getAccountDetail(BuildContext context) {
-  final slivers = <Widget>[];
+  final children = <Widget>[];
   final theme = TextTheme.of(context);
   for (final i in AccountType.values) {
     final url = ApiType.apiTypeSet[i];
     if (url == null) continue;
 
-    slivers
+    children
       ..add(Center(child: Text(i.title, style: theme.titleMedium)))
-      ..add(SelectableText(url.join('\n')));
+      ..add(Text(url.join('\n')));
   }
   return Column(
-    mainAxisSize: MainAxisSize.min,
-    crossAxisAlignment: CrossAxisAlignment.start,
     spacing: 8,
-    children: slivers,
+    mainAxisSize: .min,
+    crossAxisAlignment: .start,
+    children: children,
+  );
+}
+
+void _showBuvidDialog(BuildContext context, VoidCallback setState) {
+  final filter = [
+    FilteringTextInputFormatter.allow(
+      RegExp(r"[a-z\d\-_]+", caseSensitive: false),
+    ),
+  ];
+  final controllers = [
+    (
+      AnonymousAccount(),
+      TextEditingController(text: AnonymousAccount().buvid),
+    ),
+    ...Accounts.account.values.map(
+      (i) => (i, TextEditingController(text: i.buvid)),
+    ),
+  ];
+  showDialog<bool>(
+    context: context,
+    builder: (context) {
+      final theme = Theme.of(context);
+      return StatefulBuilder(
+        onDispose: () {
+          for (var (_, ctr) in controllers) {
+            ctr.dispose();
+          }
+          controllers.clear();
+        },
+        builder: (context, _) => AlertDialog(
+          title: const Text('buvid'),
+          content: SingleChildScrollView(
+            child: Column(
+              spacing: 8,
+              mainAxisSize: .min,
+              children: controllers
+                  .map(
+                    (i) => TextField(
+                      controller: i.$2,
+                      decoration: InputDecoration(
+                        isDense: true,
+                        labelText: 'mid: ${i.$1.mid}',
+                        labelStyle: theme.textTheme.titleMedium,
+                        suffixIcon: IconButton(
+                          onPressed: () =>
+                              i.$2.text = LoginUtils.generateBuvid(),
+                          iconSize: 24,
+                          tooltip: '随机',
+                          icon: const Icon(Icons.casino_outlined),
+                        ),
+                      ),
+                      inputFormatters: filter,
+                    ),
+                  )
+                  .toList(),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: Get.back,
+              child: Text(
+                '取消',
+                style: TextStyle(color: theme.colorScheme.outline),
+              ),
+            ),
+            TextButton(
+              onPressed: () {
+                Get.back();
+                for (var (account, ctr) in controllers) {
+                  if (ctr.text case final text when text.isNotEmpty) {
+                    account.buvid = text;
+                  }
+                }
+              },
+              child: const Text('确定'),
+            ),
+          ],
+        ),
+      );
+    },
   );
 }

@@ -1,15 +1,13 @@
 import 'package:PiliPlus/http/loading_state.dart';
 import 'package:PiliPlus/http/video.dart';
 import 'package:PiliPlus/models/common/account_type.dart';
-import 'package:PiliPlus/models/common/video/audio_quality.dart';
+import 'package:PiliPlus/models/common/video/base_quality.dart';
 import 'package:PiliPlus/models/common/video/video_decode_type.dart';
-import 'package:PiliPlus/models/common/video/video_quality.dart';
 import 'package:PiliPlus/models/common/video/video_type.dart';
 import 'package:PiliPlus/models/video/play/url.dart';
 import 'package:PiliPlus/models_new/download/bili_download_entry_info.dart';
 import 'package:PiliPlus/models_new/download/bili_download_media_file_info.dart';
 import 'package:PiliPlus/utils/accounts.dart';
-import 'package:PiliPlus/utils/extension/iterable_ext.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:PiliPlus/utils/video_utils.dart';
 import 'package:collection/collection.dart';
@@ -40,79 +38,36 @@ abstract final class DownloadHttp {
       },
     );
     if (res case Success(:final response)) {
-      final Dash? dash = response.dash;
+      final dash = response.dash;
+
+      // segments
+      entry.segments = response.clipInfoList;
+
       if (dash != null) {
-        final List<VideoItem> videoList = dash.video!;
-        final curHighestVideoQa = videoList.first.quality.code;
-        final preferVideoQa = entry.preferedVideoQuality;
-        int targetVideoQa = curHighestVideoQa;
-        if (response.acceptQuality?.isNotEmpty == true &&
-            preferVideoQa <= curHighestVideoQa) {
-          // 如果预设的画质低于当前最高
-          targetVideoQa = response.acceptQuality!.findClosestTarget(
-            (e) => e <= preferVideoQa,
-            (a, b) => a > b ? a : b,
-          );
-        }
-
-        /// 取出符合当前画质的videoList
-        final List<VideoItem> videosList = videoList
-            .where((e) => e.quality.code == targetVideoQa)
-            .toList();
-
-        /// 优先顺序 设置中指定解码格式 -> 当前可选的首个解码格式
-        final List<FormatItem> supportFormats = response.supportFormats!;
-        // 根据画质选编码格式
-        final FormatItem targetSupportFormats = supportFormats.firstWhere(
-          (e) => e.quality == targetVideoQa,
-          orElse: () => supportFormats.first,
+        final (
+          int targetQuality,
+          FormatItem targetFormat,
+          VideoDecodeFormatType targetDecode,
+          VideoItem videoDash,
+        ) = VideoUtils.findTargetVideo(
+          dash.video!,
+          entry.preferedVideoQuality,
+          response.acceptQuality,
+          response.supportFormats!,
+          Pref.preferCodecs,
         );
-        final List<String> supportDecodeFormats = targetSupportFormats.codecs!;
-
-        entry
-          ..typeTag = targetVideoQa.toString()
-          ..videoQuality = targetVideoQa
-          ..preferedVideoQuality = targetVideoQa
-          ..qualityPithyDescription =
-              targetSupportFormats.newDesc ??
-              VideoQuality.fromCode(targetVideoQa).desc;
-
-        String preferDecode = Pref.defaultDecode; // def avc
-        String preferSecondDecode = Pref.secondDecode; // def av1
-
-        // 默认从设置中取AV1
-        VideoDecodeFormatType currentDecodeFormats =
-            VideoDecodeFormatType.fromString(preferDecode);
-        VideoDecodeFormatType secondDecodeFormats =
-            VideoDecodeFormatType.fromString(preferSecondDecode);
-        // 当前视频没有对应格式返回第一个
-        int flag = 0;
-        for (final e in supportDecodeFormats) {
-          if (currentDecodeFormats.codes.any(e.startsWith)) {
-            flag = 1;
-            break;
-          } else if (secondDecodeFormats.codes.any(e.startsWith)) {
-            flag = 2;
-          }
-        }
-        if (flag == 2) {
-          currentDecodeFormats = secondDecodeFormats;
-        } else if (flag == 0) {
-          currentDecodeFormats = VideoDecodeFormatType.fromString(
-            supportDecodeFormats.first,
-          );
-        }
-
-        /// 取出符合当前解码格式的videoItem
-        final videoDash = videosList.firstWhere(
-          (e) => currentDecodeFormats.codes.any(e.codecs!.startsWith),
-          orElse: () => videosList.first,
-        );
-
         final videoUrl = VideoUtils.getCdnUrl(videoDash.playUrls);
 
+        entry
+          ..typeTag = targetQuality.toString()
+          ..videoQuality = targetQuality
+          ..preferedVideoQuality = targetQuality
+          ..qualityPithyDescription =
+              targetFormat.displayDesc ??
+              VideoQuality.fromCode(targetQuality).shortDesc;
+
         final Type2File videoFile = Type2File(
-          id: videoDash.id!,
+          id: videoDash.id,
           baseUrl: videoUrl,
           bandwidth: videoDash.bandWidth!,
           codecid: videoDash.codecid!,
@@ -125,23 +80,13 @@ abstract final class DownloadHttp {
           dashDrmType: 0,
         );
         List<Type2File>? audioFileList;
-        final List<AudioItem>? audioDashList = dash.audio;
-        if (audioDashList != null && audioDashList.isNotEmpty) {
-          final preferAudioQa = Pref.defaultAudioQa;
-          final List<int> audioIds = audioDashList
-              .map((map) => map.id!)
-              .toList();
-          int closestNumber = audioIds.findClosestTarget(
-            (e) => e <= preferAudioQa,
-            (a, b) => a > b ? a : b,
-          );
-          if (!audioIds.contains(preferAudioQa) &&
-              audioIds.any((e) => e > preferAudioQa)) {
-            closestNumber = AudioQuality.k192.code;
-          }
-          final AudioItem audioDash = audioDashList.firstWhere(
-            (e) => e.id == closestNumber,
-            orElse: () => audioDashList.first,
+        final List<AudioItem>? audioList = dash.audio;
+        if (audioList != null && audioList.isNotEmpty) {
+          final preferAudioQa =
+              entry.preferedAudioQuality ?? Pref.defaultAudioQa;
+          final audioDash = VideoUtils.findTargetAudio(
+            audioList,
+            preferAudioQa,
           );
           final audioUrl = VideoUtils.getCdnUrl(
             audioDash.playUrls,
@@ -149,7 +94,7 @@ abstract final class DownloadHttp {
           );
           audioFileList = [
             Type2File(
-              id: audioDash.id!,
+              id: audioDash.id,
               baseUrl: audioUrl,
               bandwidth: audioDash.bandWidth!,
               codecid: audioDash.codecid!,
@@ -187,7 +132,7 @@ abstract final class DownloadHttp {
         final FormatItem? formatItem = response.supportFormats
             ?.firstWhereOrNull((e) => e.quality == response.quality);
         final String description =
-            formatItem?.newDesc ?? VideoQuality.clear480.desc;
+            formatItem?.displayDesc ?? VideoQuality.clear480.shortDesc;
         final int targetVideoQa =
             formatItem?.quality ?? VideoQuality.clear480.code;
 
