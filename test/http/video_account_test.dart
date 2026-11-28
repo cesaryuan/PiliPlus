@@ -29,6 +29,16 @@ class _PlaybackAdapter implements HttpClientAdapter {
     Stream<Uint8List>? requestStream,
     Future<void>? cancelFuture,
   ) async {
+    // 匿名账号初始化会请求设备标识，该请求不属于播放流程
+    if (options.path == '/x/frontend/finger/spi') {
+      return ResponseBody.fromString(
+        '{"code":0,"data":{"b_3":"test-buvid3","b_4":"test-buvid4"}}',
+        200,
+        headers: {
+          Headers.contentTypeHeader: [Headers.jsonContentType],
+        },
+      );
+    }
     requests.add(options);
     final body = reply(options);
     return ResponseBody.fromString(
@@ -73,14 +83,6 @@ Map<String, dynamic> _reply(RequestOptions options) {
         'last_play_cid': isVideo ? 900 : 120,
       },
     };
-  }
-  // POST 必须携带该请求 Cookie 对应的 CSRF，才能读取番剧进度
-  if (options.method == 'POST') {
-    final csrf = isVideo ? 'csrf-100' : 'csrf-200';
-    if (options.queryParameters['csrf'] != csrf ||
-        options.data['video_index']['ogv_episode_id'] != 123) {
-      return {'code': -111, 'message': 'Invalid playback request'};
-    }
   }
   return {
     'code': 0,
@@ -163,9 +165,6 @@ void main() {
         expect(result.lastPlayTime, 12000);
         if (type == .ugc) expect(result.lastPlayCid, 120);
         expect(adapter.requests, hasLength(2));
-        if (type == .pgc) {
-          expect(adapter.requests.map((r) => r.method), everyElement('POST'));
-        }
       },
     );
 
@@ -223,13 +222,12 @@ void main() {
   );
 
   test(
-    'anonymous progress requests do not borrow the stream account CSRF',
+    'anonymous progress does not use the stream account history',
     () async {
       Accounts.accountMode[AccountType.progress.index] = AnonymousAccount();
       adapter.reply = (options) {
         final cookie = options.headers[HttpHeaders.cookieHeader] as String;
         if (!cookie.contains('DedeUserID=100')) {
-          expect(options.queryParameters.containsKey('csrf'), isFalse);
           return {'code': -101, 'message': 'Not logged in'};
         }
         return _reply(options);
@@ -239,6 +237,41 @@ void main() {
       expect(result.lastPlayTime, 0);
     },
   );
+
+  for (final type in [VideoType.pgc, VideoType.pugv]) {
+    test('${type.name} keeps separate progress on legacy fallback', () async {
+      adapter.reply = (options) {
+        if (options.path == Api.ogvUrl) {
+          return {
+            'code': 0,
+            'data': {
+              'arc': {'is_drm': true},
+            },
+          };
+        }
+        expect(options.path, type.fallbackApi);
+        final cookie = options.headers[HttpHeaders.cookieHeader] as String;
+        final isVideo = cookie.contains('DedeUserID=100');
+        final videoInfo = {'quality': isVideo ? 120 : 64};
+        return {
+          'code': 0,
+          (type == .pgc ? 'result' : 'data'): {
+            if (type == .pgc) 'video_info': videoInfo else ...videoInfo,
+            'play_view_business_info': {
+              'user_status': {
+                'watch_progress': {
+                  'current_watch_progress': isVideo ? 90000 : 12000,
+                },
+              },
+            },
+          },
+        };
+      };
+      final result = await _play(type);
+      expect(result.quality, 120);
+      expect(result.lastPlayTime, 12000);
+    });
+  }
 
   test(
     'progress response cookies stay with the account that sent it',
