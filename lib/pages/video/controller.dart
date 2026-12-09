@@ -57,6 +57,8 @@ import 'package:PiliPlus/utils/connectivity_utils.dart';
 import 'package:PiliPlus/utils/extension/nested_scroll_ext.dart';
 import 'package:PiliPlus/utils/extension/num_ext.dart';
 import 'package:PiliPlus/utils/page_utils.dart';
+import 'package:PiliPlus/utils/dlna_cast_manager.dart';
+import 'package:PiliPlus/utils/dlna_utils.dart';
 import 'package:PiliPlus/utils/path_utils.dart';
 import 'package:PiliPlus/utils/platform_utils.dart';
 import 'package:PiliPlus/utils/reply_scheme_helper.dart';
@@ -1614,12 +1616,119 @@ class VideoDetailController extends GetxController
 
   @pragma('vm:notify-debugger-on-exception')
   Future<void> onCast() async {
+    String? title;
+    try {
+      if (isUgc) {
+        title = Get.find<UgcIntroController>(
+          tag: heroTag,
+        ).videoDetail.value.title;
+      } else {
+        title = Get.find<PgcIntroController>(
+          tag: heroTag,
+        ).videoDetail.value.title;
+      }
+    } catch (_) {}
+    if (kDebugMode) {
+      debugPrint(title);
+    }
+
+    final targetCid = cid.value;
+    if (DlnaCastManager.instance.isCastingCid(targetCid)) {
+      Get.toNamed('/dlna');
+      return;
+    }
+
+    final targetObjectId = epId ?? aid;
+    final targetPlayurlType = epId != null ? 2 : 1;
+    final targetQn = currentVideoQa.value?.code;
+
+    final currentPosSec = plPlayerController.positionInMilliseconds / 1000.0;
+    final playerDurMs = plPlayerController.durationInMilliseconds;
+    final totalDurSec = playerDurMs > 0 ? playerDurMs / 1000.0 : null;
+
+    void pauseLocalPlayer() {
+      plPlayerController.pause();
+    }
+
+    void syncBackLocalProgress(Duration pos) {
+      if (pos > Duration.zero) {
+        plPlayerController.seekTo(pos);
+      }
+    }
+
+    // Prefer local high-quality DASH / single stream via local HTTP remux proxy
+    // to bypass Bilibili's /x/tv/playurl 720P limit for non-TV VIP accounts.
+    if (videoState.value &&
+        videoUrl != null &&
+        videoUrl!.isNotEmpty &&
+        !videoUrl!.startsWith('edl://')) {
+      final dash = data.dash;
+      if (dash != null && dash.video != null && dash.video!.isNotEmpty) {
+        final (videoTracks, initialTrackIdx) = _buildCastVideoTracks(
+          dash.video!,
+        );
+        final selectedTrack = videoTracks[initialTrackIdx];
+
+        final castAudio = _selectCastAudioItem(dash.audio);
+        final castAudioUrl = castAudio != null
+            ? VideoUtils.getCdnUrl(castAudio.playUrls, isAudio: true)
+            : (audioUrl ?? '');
+
+        Get.toNamed(
+          '/dlna',
+          arguments: DlnaCastArgs(
+            title: title,
+            qualityDesc: selectedTrack.label,
+            videoUrl: selectedTrack.url,
+            audioUrl: castAudioUrl.isNotEmpty ? castAudioUrl : null,
+            videoBackupUrls: selectedTrack.backupUrls,
+            audioBackupUrls: castAudio?.playUrls.toList(),
+            videoSegmentBase: selectedTrack.segmentBase,
+            audioSegmentBase: castAudio?.segmentBase,
+            videoTracks: videoTracks,
+            initialTrackIndex: initialTrackIdx,
+            initialPositionSec: currentPosSec > 5 ? currentPosSec : 0,
+            durationSec: totalDurSec ??
+                (data.timeLength != null ? data.timeLength! / 1000.0 : null),
+            onCastStarted: pauseLocalPlayer,
+            onCastProgressSync: syncBackLocalProgress,
+            cid: targetCid,
+            objectId: targetObjectId,
+            playurlType: targetPlayurlType,
+            qn: targetQn,
+          ),
+        );
+        return;
+      }
+
+      // Single-stream (non-DASH) local video.
+      Get.toNamed(
+        '/dlna',
+        arguments: DlnaCastArgs(
+          title: title,
+          qualityDesc: currentVideoQa.value?.desc,
+          videoUrl: videoUrl,
+          initialPositionSec: currentPosSec > 5 ? currentPosSec : 0,
+          durationSec: totalDurSec ??
+              (data.timeLength != null ? data.timeLength! / 1000.0 : null),
+          onCastStarted: pauseLocalPlayer,
+          onCastProgressSync: syncBackLocalProgress,
+          cid: targetCid,
+          objectId: targetObjectId,
+          playurlType: targetPlayurlType,
+          qn: targetQn,
+        ),
+      );
+      return;
+    }
+
+    // Fallback to official TV direct stream.
     SmartDialog.showLoading();
     final res = await VideoHttp.tvPlayUrl(
-      cid: cid.value,
-      objectId: epId ?? aid,
-      playurlType: epId != null ? 2 : 1,
-      qn: currentVideoQa.value?.code,
+      cid: targetCid,
+      objectId: targetObjectId,
+      playurlType: targetPlayurlType,
+      qn: targetQn,
     );
     SmartDialog.dismiss();
     if (res case Success(:final response)) {
@@ -1629,31 +1738,117 @@ class VideoDetailController extends GetxController
         return;
       }
       final url = VideoUtils.getCdnUrl(first.playUrls);
-
-      String? title;
-      try {
-        if (isUgc) {
-          title = Get.find<UgcIntroController>(
-            tag: heroTag,
-          ).videoDetail.value.title;
-        } else {
-          title = Get.find<PgcIntroController>(
-            tag: heroTag,
-          ).videoDetail.value.title;
-        }
-      } catch (_) {}
-      if (kDebugMode) {
-        debugPrint(title);
-      }
       Get.toNamed(
         '/dlna',
-        parameters: {
-          'url': url,
-          'title': ?title,
-        },
+        arguments: DlnaCastArgs(
+          title: title,
+          directUrl: url,
+          initialPositionSec: currentPosSec > 5 ? currentPosSec : 0,
+          durationSec: totalDurSec,
+          onCastStarted: pauseLocalPlayer,
+          onCastProgressSync: syncBackLocalProgress,
+          cid: targetCid,
+          objectId: targetObjectId,
+          playurlType: targetPlayurlType,
+          qn: targetQn,
+        ),
       );
     } else {
       res.toast();
     }
+  }
+
+  /// Builds all selectable DASH video tracks (sorted by quality desc, then
+  /// TV-friendly codec priority AVC > HEVC > AV1) and returns the default index
+  /// matching the current quality (preferring 8-bit AVC to avoid TV HDR/HEVC
+  /// brightness flickering).
+  (List<DlnaVideoTrackOption>, int) _buildCastVideoTracks(
+    List<VideoItem> videos,
+  ) {
+    int codecRank(VideoItem v) {
+      final c = v.codecs?.toLowerCase() ?? '';
+      if (v.codecid == 7 || c.startsWith('avc')) return 0;
+      if (v.codecid == 12 || c.startsWith('hev') || c.startsWith('hvc')) {
+        return 1;
+      }
+      return 2;
+    }
+
+    final sorted = List<VideoItem>.from(videos)
+      ..sort((a, b) {
+        final qCmp = b.id.compareTo(a.id);
+        if (qCmp != 0) return qCmp;
+        return codecRank(a).compareTo(codecRank(b));
+      });
+
+    final tracks = <DlnaVideoTrackOption>[];
+    final seenLabels = <String>{};
+    for (final v in sorted) {
+      final urls = v.playUrls.toList();
+      if (urls.isEmpty) continue;
+      final tag = _codecDisplayTag(v);
+      final label = tag != null ? '${v.quality.desc} ($tag)' : v.quality.desc;
+      if (!seenLabels.add(label)) continue;
+      tracks.add(
+        DlnaVideoTrackOption(
+          label: label,
+          url: VideoUtils.getCdnUrl(urls),
+          backupUrls: urls,
+          segmentBase: v.segmentBase,
+          qualityCode: v.id,
+        ),
+      );
+    }
+
+    if (tracks.isEmpty) {
+      final urls = firstVideo.playUrls.toList();
+      final tag = _codecDisplayTag(firstVideo);
+      final qaDesc = currentVideoQa.value?.desc ?? firstVideo.quality.desc;
+      tracks.add(
+        DlnaVideoTrackOption(
+          label: tag != null ? '$qaDesc ($tag)' : qaDesc,
+          url: VideoUtils.getCdnUrl(urls),
+          backupUrls: urls,
+          segmentBase: firstVideo.segmentBase,
+          qualityCode: firstVideo.id,
+        ),
+      );
+      return (tracks, 0);
+    }
+
+    final targetId = currentVideoQa.value?.code ?? firstVideo.id;
+    var defaultIdx = tracks.indexWhere((t) => t.qualityCode == targetId);
+    if (defaultIdx < 0) defaultIdx = 0;
+    return (tracks, defaultIdx);
+  }
+
+  /// Selects the most TV-compatible audio stream (prefers standard AAC over
+  /// FLAC/Dolby for broad DLNA receiver compatibility).
+  AudioItem? _selectCastAudioItem(List<AudioItem>? audios) {
+    if (audios == null || audios.isEmpty) return null;
+    final aacList = audios
+        .where(
+          (a) =>
+              (a.codecs?.toLowerCase().startsWith('mp4a') ?? false) ||
+              a.id == 30280 ||
+              a.id == 30232 ||
+              a.id == 30216,
+        )
+        .toList();
+    if (aacList.isNotEmpty) {
+      aacList.sort((a, b) => b.id.compareTo(a.id));
+      return aacList.first;
+    }
+    return audios.first;
+  }
+
+  String? _codecDisplayTag(VideoItem v) {
+    final c = v.codecs?.toLowerCase() ?? '';
+    if (v.codecid == 7 || c.startsWith('avc')) return 'AVC';
+    if (v.codecid == 12 || c.startsWith('hev') || c.startsWith('hvc')) {
+      return 'HEVC';
+    }
+    if (v.codecid == 13 || c.startsWith('av01')) return 'AV1';
+    return null;
   }
 }

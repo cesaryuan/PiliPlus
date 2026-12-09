@@ -22,6 +22,8 @@ import 'package:PiliPlus/models/common/pgc_episode_type.dart';
 import 'package:PiliPlus/models_new/pgc/pgc_info_model/result.dart';
 import 'package:PiliPlus/models_new/video/video_tag/data.dart';
 import 'package:PiliPlus/pages/common/common_intro_controller.dart';
+import 'package:PiliPlus/pages/dlna/casting_overlay.dart';
+import 'package:PiliPlus/utils/dlna_cast_manager.dart';
 import 'package:PiliPlus/pages/danmaku/view.dart';
 import 'package:PiliPlus/pages/episode_panel/view.dart';
 import 'package:PiliPlus/pages/video/ai_conclusion/view.dart';
@@ -1213,12 +1215,20 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
     onPopInvokedWithResult:
         videoDetailController.plPlayerController.onPopInvokedWithResult,
     child: Obx(
-      () =>
-          !videoDetailController.videoState.value ||
-              !videoDetailController.autoPlay ||
-              plPlayerController?.videoController == null
-          ? const SizedBox.shrink()
-          : PLVideoPlayer(
+      () {
+        if (DlnaCastManager.instance.isCasting.value && !isPipMode) {
+          return DlnaCastingOverlay(
+            width: width,
+            height: height,
+            currentPageCid: videoDetailController.cid.value,
+            onCastCurrentVideo: videoDetailController.onCast,
+          );
+        }
+        return !videoDetailController.videoState.value ||
+                !videoDetailController.autoPlay ||
+                plPlayerController?.videoController == null
+            ? const SizedBox.shrink()
+            : PLVideoPlayer(
               maxWidth: width,
               maxHeight: height,
               plPlayerController: plPlayerController!,
@@ -1246,7 +1256,8 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
                     ),
               showEpisodes: showEpisodes,
               showViewPoints: showViewPoints,
-            ),
+            );
+      },
     ),
   );
 
