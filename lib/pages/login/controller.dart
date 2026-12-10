@@ -819,6 +819,8 @@ class LoginPageController extends GetxController
   }
 
   Future<void> _saveAccount(LoginAccount account) async {
+    // Reauthentication replaces the cookie jar, but the saved roles still belong to this MID.
+    account.type.addAll(Accounts.account.get(account.mid.toString())?.type ?? {});
     await Future.wait([?account.onChange(), AnonymousAccount().delete()]);
     for (int i = 0; i < AccountType.values.length; i++) {
       if (Accounts.accountMode[i].mid == account.mid) {
@@ -829,13 +831,20 @@ class LoginPageController extends GetxController
 
   static Future<void>? switchAccountDialog(BuildContext parentContext) {
     final selectAccount = List.of(Accounts.accountMode);
+    // The follow option is local to this dialog and never becomes a request account.
+    const followRecording = NoAccount();
+    if (Accounts.progressFollowsHeartbeat) {
+      selectAccount[AccountType.progress.index] = followRecording;
+    }
     final options = {
       AnonymousAccount(): '0',
       ...Accounts.account.toMap().map(
         (k, v) => MapEntry(v, k as String),
       ),
     };
-    bool quickSelect = selectAccount.every((e) => e == selectAccount.first);
+    bool quickSelect = selectAccount.every(
+      (e) => e == selectAccount.first || e == followRecording,
+    );
     return showDialog(
       context: parentContext,
       builder: (context) {
@@ -936,7 +945,9 @@ class LoginPageController extends GetxController
                                 },
                                 child: WrapRadioOptionsGroup<Account>(
                                   groupTitle: e.title,
-                                  options: options,
+                                  options: e == AccountType.progress
+                                      ? {followRecording: '跟随记录观看', ...options}
+                                      : options,
                                 ),
                               ),
                             ),
@@ -958,7 +969,12 @@ class LoginPageController extends GetxController
                   final account = quickSelect
                       ? selectAccount.first
                       : selectAccount[index];
-                  if (account != Accounts.accountMode[index]) {
+                  if (type == AccountType.progress) {
+                    Accounts.setProgressAccount(
+                      account == followRecording || (quickSelect && Accounts.progressFollowsHeartbeat)
+                          ? null : account,
+                    );
+                  } else if (account != Accounts.accountMode[index]) {
                     Accounts.set(type, account);
                   }
                 }

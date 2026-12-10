@@ -28,6 +28,7 @@ import 'package:PiliPlus/models_new/video/video_play_info/data.dart';
 import 'package:PiliPlus/models_new/video/video_relation/data.dart';
 import 'package:PiliPlus/models_new/video/video_shot/data.dart';
 import 'package:PiliPlus/utils/accounts.dart';
+import 'package:PiliPlus/utils/accounts/account.dart';
 import 'package:PiliPlus/utils/app_sign.dart';
 import 'package:PiliPlus/utils/extension/string_ext.dart';
 import 'package:PiliPlus/utils/global_data.dart';
@@ -948,16 +949,19 @@ abstract final class VideoHttp {
     }
   }
 
+  /// Reads player metadata for the requested account, including its resume position.
   static Future<LoadingState<PlayInfoData>> playInfo({
     String? aid,
     String? bvid,
     required int cid,
     dynamic seasonId,
     dynamic epId,
+    Account? account,
   }) async {
     assert(aid != null || bvid != null);
     final res = await Request().get(
       Api.playInfo,
+      options: account == null ? null : Options(extra: {'account': account}),
       queryParameters: await WbiSign.makSign({
         'aid': ?aid,
         'bvid': ?bvid,

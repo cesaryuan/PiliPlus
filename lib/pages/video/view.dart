@@ -29,6 +29,7 @@ import 'package:PiliPlus/pages/ai_chat/view.dart';
 import 'package:PiliPlus/pages/live_room/controller.dart';
 import 'package:PiliPlus/pages/common/common_intro_controller.dart';
 import 'package:PiliPlus/pages/danmaku/view.dart';
+import 'package:PiliPlus/pages/dlna/casting_overlay.dart';
 import 'package:PiliPlus/pages/episode_panel/view.dart';
 import 'package:PiliPlus/pages/video/ai_conclusion/view.dart';
 import 'package:PiliPlus/pages/video/controller.dart';
@@ -71,6 +72,7 @@ import 'package:PiliPlus/services/shutdown_timer_service.dart'
 import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/android/bindings.g.dart';
 import 'package:PiliPlus/utils/extension/scroll_controller_ext.dart';
+import 'package:PiliPlus/utils/dlna_cast_manager.dart';
 import 'package:PiliPlus/utils/extension/theme_ext.dart';
 import 'package:PiliPlus/utils/image_utils.dart';
 import 'package:PiliPlus/utils/max_screen_size.dart';
@@ -2009,8 +2011,17 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
       canPop: _canPopPage,
       onPopInvokedWithResult: _onPopInvokedWithResult,
       child: Obx(
-        () =>
-            (!isPipMode && !videoDetailController.videoState.value) ||
+        () {
+          final cast = DlnaCastManager.instance;
+          if (!isPipMode && cast.isCasting.value && cast.currentArgs?.cid != null) {
+            return DlnaCastingOverlay(
+              width: width,
+              height: height,
+              currentPageCid: videoDetailController.cid.value,
+              onCastCurrentVideo: videoDetailController.onCast,
+            );
+          }
+          return (!isPipMode && !videoDetailController.videoState.value) ||
                 !videoDetailController.autoPlay ||
                 plPlayerController?.videoController == null
             ? const SizedBox.shrink()
@@ -2045,7 +2056,8 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
                       ),
                 showEpisodes: showEpisodes,
                 showViewPoints: showViewPoints,
-              ),
+              );
+        },
       ),
     );
     // 归位动画中：透明占位参与布局（供量取目标矩形）但不可见不可点，

@@ -12,6 +12,8 @@ void main() {
   const mcdn = 'https://example.mcdn.bilivideo.cn:4483/v1/resource/video.m4s';
 
   setUp(() {
+    // Exercise the receiver's original CDN URLs without a user-configured host.
+    VideoUtils.customCDNUrl = null;
     VideoUtils.cdnService = CDNService.akamai;
     VideoUtils.disableAudioCDN = false;
   });

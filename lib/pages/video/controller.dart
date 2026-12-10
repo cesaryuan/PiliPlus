@@ -66,12 +66,15 @@ import 'package:PiliPlus/services/download/download_library_service.dart';
 import 'package:PiliPlus/services/download/download_service.dart';
 import 'package:PiliPlus/services/pip_overlay_service.dart';
 import 'package:PiliPlus/utils/accounts.dart';
+import 'package:PiliPlus/utils/accounts/account.dart';
 import 'package:PiliPlus/utils/connectivity_utils.dart';
 import 'package:PiliPlus/utils/danmaku_density_trend.dart';
 import 'package:PiliPlus/utils/extension/iterable_ext.dart';
 import 'package:PiliPlus/utils/extension/nested_scroll_ext.dart';
 import 'package:PiliPlus/utils/extension/num_ext.dart';
 import 'package:PiliPlus/utils/page_utils.dart';
+import 'package:PiliPlus/utils/dlna_cast_manager.dart';
+import 'package:PiliPlus/utils/dlna_utils.dart';
 import 'package:PiliPlus/utils/path_utils.dart';
 import 'package:PiliPlus/utils/platform_utils.dart';
 import 'package:PiliPlus/utils/reply_scheme_helper.dart';
@@ -183,8 +186,7 @@ class VideoDetailController extends GetxController
   String? audioUrl;
   Duration? defaultST;
   PlaybackResume _playbackResume = PlaybackResume();
-  Future<LoadingState<PlayInfoData>>? _playInfoFuture;
-  int? _playInfoMid;
+  final _playInfoByMid = <int, Future<LoadingState<PlayInfoData>>>{};
   bool _initialProgressSelected = false;
   int _sourceRevision = 0;
   Duration? playedTime;
@@ -1206,11 +1208,11 @@ class VideoDetailController extends GetxController
     final revision = _sourceRevision;
     final requestedBvid = bvid;
     final requestedCid = cid.value;
-    final recordingMid = Accounts.get(AccountType.heartbeat).mid;
+    final progressAccount = Accounts.progress;
     final videoMid = Accounts.get(AccountType.video).mid;
     bool isCurrent() => _ownsPlayback && revision == _sourceRevision &&
         requestedBvid == bvid && requestedCid == cid.value &&
-        recordingMid == Accounts.get(AccountType.heartbeat).mid &&
+        progressAccount.mid == Accounts.progress.mid &&
         videoMid == Accounts.get(AccountType.video).mid;
     bool? netIsWiFi;
     if (!_autoPlayNetworkChecked) {
@@ -1248,15 +1250,19 @@ class VideoDetailController extends GetxController
     }
 
     if (!isCurrent()) return;
-    final playInfoFuture = _getPlayInfo();
+    // Warm the normal metadata request even when an explicit history entry
+    // supplies the start time. Reuse it when the two account roles coincide.
+    unawaited(_getPlayInfo(Accounts.heartbeat));
+    final needsResumeInfo = !_initialProgressSelected &&
+        progressAccount.mid != videoMid && defaultST == null &&
+        args['progress'] == null && playedTime == null;
+    final resumeFuture = needsResumeInfo ? _getPlayInfo(progressAccount) : null;
     final result = await _getVideoUrl(VideoQuality.hdrVivid.code);
     if (!isCurrent()) return;
 
     PlayInfoData? resumeInfo;
-    if (result is Success && !_initialProgressSelected &&
-        recordingMid != videoMid && defaultST == null &&
-        args['progress'] == null && playedTime == null) {
-      resumeInfo = (await playInfoFuture).dataOrNull;
+    if (result is Success && resumeFuture != null) {
+      resumeInfo = (await resumeFuture).dataOrNull;
       if (!isCurrent()) return;
     }
 
@@ -1275,7 +1281,7 @@ class VideoDetailController extends GetxController
         if (progress != null) {
           defaultST = Duration(milliseconds: progress);
         } else if (defaultST == null && playedTime == null) {
-          if (recordingMid == videoMid) {
+          if (progressAccount.mid == videoMid) {
             defaultST = _resolvePlayUrlStartTime(
               lastPlayTime: data.lastPlayTime,
               lastPlayCid: data.lastPlayCid,
@@ -1762,16 +1768,18 @@ class VideoDetailController extends GetxController
     return (_actualVideoType ?? videoType) != VideoType.ugc;
   }
 
-  Future<LoadingState<PlayInfoData>> _getPlayInfo() {
-    final mid = Accounts.get(AccountType.heartbeat).mid;
-    if (_playInfoMid != mid) _playInfoFuture = null;
-    _playInfoMid = mid;
-    return _playInfoFuture ??= VideoHttp.playInfo(
-      bvid: bvid,
-      cid: cid.value,
-      seasonId: seasonId,
-      epId: epId,
-    ).catchError((Object e) => Error(e.toString()));
+  /// Shares one request per account and source across metadata and resume reads.
+  Future<LoadingState<PlayInfoData>> _getPlayInfo(Account account) {
+    return _playInfoByMid.putIfAbsent(
+      account.mid,
+      () => VideoHttp.playInfo(
+        account: account,
+        bvid: bvid,
+        cid: cid.value,
+        seasonId: seasonId,
+        epId: epId,
+      ).catchError((Object e) => Error(e.toString())),
+    );
   }
 
   Future<void> _queryPlayInfo() async {
@@ -1779,12 +1787,14 @@ class VideoDetailController extends GetxController
     final requestedCid = cid.value;
     final requestedBvid = bvid;
     final recordingMid = Accounts.get(AccountType.heartbeat).mid;
+    final progressAccount = Accounts.progress;
     bool isCurrent() => _ownsPlayback && revision == _sourceRevision &&
         requestedCid == cid.value && requestedBvid == bvid &&
         recordingMid == Accounts.get(AccountType.heartbeat).mid &&
+        progressAccount.mid == Accounts.progress.mid &&
         plPlayerController.isCurrentVideoSource(bvid: requestedBvid, cid: requestedCid);
     vttSubtitlesIndex.value = 0;
-    final res = await _getPlayInfo();
+    final res = await _getPlayInfo(Accounts.heartbeat);
     if (!isCurrent()) return;
     vttSubtitles.clear();
     // 副字幕不跨 P/视频保留;同时清掉 mpv 的 secondary-sid 选项,
@@ -1815,7 +1825,11 @@ class VideoDetailController extends GetxController
 
       if (isUgc && continuePlayingPart) {
         continuePlayingPart = false;
-        final lastCid = response.lastPlayCid;
+        // The selected progress account owns both the timestamp and the last part.
+        final lastCid = recordingMid == progressAccount.mid
+            ? response.lastPlayCid
+            : (await _getPlayInfo(progressAccount)).dataOrNull?.lastPlayCid;
+        if (!isCurrent()) return;
         if (lastCid != null && lastCid != 0 && lastCid != cid.value) {
           try {
             final pages = ugcIntroCtr.videoDetail.value.pages;
@@ -1956,7 +1970,7 @@ class VideoDetailController extends GetxController
     _pendingAudioSyncPosition = null;
     _sourceRevision++;
     isQuerying = false;
-    _playInfoFuture = null;
+    _playInfoByMid.clear();
     _initialProgressSelected = false;
     _playbackResume = PlaybackResume();
     _dmTrendTaskId++;
@@ -2398,12 +2412,125 @@ class VideoDetailController extends GetxController
 
   @pragma('vm:notify-debugger-on-exception')
   Future<void> onCast() async {
+    String? title;
+    try {
+      if (isUgc) {
+        title = Get.find<UgcIntroController>(
+          tag: heroTag,
+        ).videoDetail.value.title;
+      } else {
+        title = Get.find<PgcIntroController>(
+          tag: heroTag,
+        ).videoDetail.value.title;
+      }
+    } catch (_) {}
+    if (kDebugMode) {
+      debugPrint(title);
+    }
+
+    final targetCid = cid.value;
+    if (DlnaCastManager.instance.isCastingCid(targetCid)) {
+      Get.toNamed('/dlna');
+      return;
+    }
+
+    final targetObjectId = epId ?? aid;
+    final targetPlayurlType = epId != null ? 2 : 1;
+    final targetQn = currentVideoQa.value?.code;
+
+    final currentPosSec = plPlayerController.positionInMilliseconds / 1000.0;
+    final playerDurMs = plPlayerController.durationInMilliseconds;
+    final totalDurSec = playerDurMs > 0 ? playerDurMs / 1000.0 : null;
+
+    /// A delayed TV response may arrive after another page took the shared player.
+    bool ownsCastSource() => _ownsPlayback && cid.value == targetCid &&
+        plPlayerController.isCurrentVideoSource(bvid: bvid, cid: targetCid);
+
+    /// Pause only the local copy of the video now playing on the TV.
+    void pauseLocalPlayer() {
+      if (ownsCastSource()) plPlayerController.pause();
+    }
+
+    /// Restore the TV position if the same local video is still open.
+    void syncBackLocalProgress(Duration pos) {
+      if (pos > Duration.zero && ownsCastSource()) {
+        plPlayerController.seekTo(pos);
+      }
+    }
+
+    // Prefer local high-quality DASH / single stream via local HTTP remux proxy
+    // to bypass Bilibili's /x/tv/playurl 720P limit for non-TV VIP accounts.
+    if (videoState.value &&
+        videoUrl != null &&
+        videoUrl!.isNotEmpty &&
+        !videoUrl!.startsWith('edl://')) {
+      final dash = data.dash;
+      if (dash != null && dash.video != null && dash.video!.isNotEmpty) {
+        final (videoTracks, initialTrackIdx) = _buildCastVideoTracks(
+          dash.video!,
+        );
+        final selectedTrack = videoTracks[initialTrackIdx];
+
+        final castAudio = _selectCastAudioItem(dash.audio);
+        final castAudioUrl = castAudio != null
+            ? VideoUtils.getCdnUrl(castAudio.playUrls, isAudio: true)
+            : (audioUrl ?? '');
+
+        Get.toNamed(
+          '/dlna',
+          arguments: DlnaCastArgs(
+            title: title,
+            qualityDesc: selectedTrack.label,
+            videoUrl: selectedTrack.url,
+            audioUrl: castAudioUrl.isNotEmpty ? castAudioUrl : null,
+            videoBackupUrls: selectedTrack.backupUrls,
+            audioBackupUrls: castAudio?.playUrls.toList(),
+            videoSegmentBase: selectedTrack.segmentBase,
+            audioSegmentBase: castAudio?.segmentBase,
+            videoTracks: videoTracks,
+            initialTrackIndex: initialTrackIdx,
+            initialPositionSec: currentPosSec > 5 ? currentPosSec : 0,
+            durationSec: totalDurSec ??
+                (data.timeLength != null ? data.timeLength! / 1000.0 : null),
+            onCastStarted: pauseLocalPlayer,
+            onCastProgressSync: syncBackLocalProgress,
+            cid: targetCid,
+            objectId: targetObjectId,
+            playurlType: targetPlayurlType,
+            qn: targetQn,
+          ),
+        );
+        return;
+      }
+
+      // Single-stream (non-DASH) local video.
+      Get.toNamed(
+        '/dlna',
+        arguments: DlnaCastArgs(
+          title: title,
+          qualityDesc: currentVideoQa.value?.desc,
+          videoUrl: videoUrl,
+          initialPositionSec: currentPosSec > 5 ? currentPosSec : 0,
+          durationSec: totalDurSec ??
+              (data.timeLength != null ? data.timeLength! / 1000.0 : null),
+          onCastStarted: pauseLocalPlayer,
+          onCastProgressSync: syncBackLocalProgress,
+          cid: targetCid,
+          objectId: targetObjectId,
+          playurlType: targetPlayurlType,
+          qn: targetQn,
+        ),
+      );
+      return;
+    }
+
+    // Fallback to official TV direct stream.
     SmartDialog.showLoading();
     final res = await VideoHttp.tvPlayUrl(
-      cid: cid.value,
-      objectId: epId ?? aid,
-      playurlType: epId != null ? 2 : 1,
-      qn: currentVideoQa.value?.code,
+      cid: targetCid,
+      objectId: targetObjectId,
+      playurlType: targetPlayurlType,
+      qn: targetQn,
     );
     SmartDialog.dismiss();
     if (res case Success(:final response)) {
@@ -2413,31 +2540,117 @@ class VideoDetailController extends GetxController
         return;
       }
       final url = VideoUtils.getCdnUrl(first.playUrls);
-
-      String? title;
-      try {
-        if (isUgc) {
-          title = Get.find<UgcIntroController>(
-            tag: heroTag,
-          ).videoDetail.value.title;
-        } else {
-          title = Get.find<PgcIntroController>(
-            tag: heroTag,
-          ).videoDetail.value.title;
-        }
-      } catch (_) {}
-      if (kDebugMode) {
-        debugPrint(title);
-      }
       Get.toNamed(
         '/dlna',
-        parameters: {
-          'url': url,
-          'title': ?title,
-        },
+        arguments: DlnaCastArgs(
+          title: title,
+          directUrl: url,
+          initialPositionSec: currentPosSec > 5 ? currentPosSec : 0,
+          durationSec: totalDurSec,
+          onCastStarted: pauseLocalPlayer,
+          onCastProgressSync: syncBackLocalProgress,
+          cid: targetCid,
+          objectId: targetObjectId,
+          playurlType: targetPlayurlType,
+          qn: targetQn,
+        ),
       );
     } else {
       res.toast();
     }
+  }
+
+  /// Builds all selectable DASH video tracks (sorted by quality desc, then
+  /// TV-friendly codec priority AVC > HEVC > AV1) and returns the default index
+  /// matching the current quality (preferring 8-bit AVC to avoid TV HDR/HEVC
+  /// brightness flickering).
+  (List<DlnaVideoTrackOption>, int) _buildCastVideoTracks(
+    List<VideoItem> videos,
+  ) {
+    int codecRank(VideoItem v) {
+      final c = v.codecs?.toLowerCase() ?? '';
+      if (v.codecid == 7 || c.startsWith('avc')) return 0;
+      if (v.codecid == 12 || c.startsWith('hev') || c.startsWith('hvc')) {
+        return 1;
+      }
+      return 2;
+    }
+
+    final sorted = List<VideoItem>.from(videos)
+      ..sort((a, b) {
+        final qCmp = b.id.compareTo(a.id);
+        if (qCmp != 0) return qCmp;
+        return codecRank(a).compareTo(codecRank(b));
+      });
+
+    final tracks = <DlnaVideoTrackOption>[];
+    final seenLabels = <String>{};
+    for (final v in sorted) {
+      final urls = v.playUrls.toList();
+      if (urls.isEmpty) continue;
+      final tag = _codecDisplayTag(v);
+      final label = tag != null ? '${v.quality.desc} ($tag)' : v.quality.desc;
+      if (!seenLabels.add(label)) continue;
+      tracks.add(
+        DlnaVideoTrackOption(
+          label: label,
+          url: VideoUtils.getCdnUrl(urls),
+          backupUrls: urls,
+          segmentBase: v.segmentBase,
+          qualityCode: v.id,
+        ),
+      );
+    }
+
+    if (tracks.isEmpty) {
+      final urls = firstVideo.playUrls.toList();
+      final tag = _codecDisplayTag(firstVideo);
+      final qaDesc = currentVideoQa.value?.desc ?? firstVideo.quality.desc;
+      tracks.add(
+        DlnaVideoTrackOption(
+          label: tag != null ? '$qaDesc ($tag)' : qaDesc,
+          url: VideoUtils.getCdnUrl(urls),
+          backupUrls: urls,
+          segmentBase: firstVideo.segmentBase,
+          qualityCode: firstVideo.id,
+        ),
+      );
+      return (tracks, 0);
+    }
+
+    final targetId = currentVideoQa.value?.code ?? firstVideo.id;
+    var defaultIdx = tracks.indexWhere((t) => t.qualityCode == targetId);
+    if (defaultIdx < 0) defaultIdx = 0;
+    return (tracks, defaultIdx);
+  }
+
+  /// Selects the most TV-compatible audio stream (prefers standard AAC over
+  /// FLAC/Dolby for broad DLNA receiver compatibility).
+  AudioItem? _selectCastAudioItem(List<AudioItem>? audios) {
+    if (audios == null || audios.isEmpty) return null;
+    final aacList = audios
+        .where(
+          (a) =>
+              (a.codecs?.toLowerCase().startsWith('mp4a') ?? false) ||
+              a.id == 30280 ||
+              a.id == 30232 ||
+              a.id == 30216,
+        )
+        .toList();
+    if (aacList.isNotEmpty) {
+      aacList.sort((a, b) => b.id.compareTo(a.id));
+      return aacList.first;
+    }
+    return audios.first;
+  }
+
+  String? _codecDisplayTag(VideoItem v) {
+    final c = v.codecs?.toLowerCase() ?? '';
+    if (v.codecid == 7 || c.startsWith('avc')) return 'AVC';
+    if (v.codecid == 12 || c.startsWith('hev') || c.startsWith('hvc')) {
+      return 'HEVC';
+    }
+    if (v.codecid == 13 || c.startsWith('av01')) return 'AV1';
+    return null;
   }
 }

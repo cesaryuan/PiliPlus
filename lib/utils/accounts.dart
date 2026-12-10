@@ -3,6 +3,8 @@ import 'package:PiliPlus/models/common/account_type.dart';
 import 'package:PiliPlus/pages/mine/controller.dart';
 import 'package:PiliPlus/utils/accounts/account.dart';
 import 'package:PiliPlus/utils/login_utils.dart';
+import 'package:PiliPlus/utils/storage.dart';
+import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:hive_ce/hive.dart';
 
@@ -17,6 +19,28 @@ abstract final class Accounts {
   static Account get main => accountMode[AccountType.main.index];
   static Account get video => accountMode[AccountType.video.index];
   static Account get heartbeat => accountMode[AccountType.heartbeat.index];
+
+  /// Older backups have no progress role. Keep reading the recording account
+  /// until the user selects a separate login or explicitly selects anonymous.
+  static bool get progressFollowsHeartbeat =>
+      !get(.progress).isLogin &&
+      GStorage.setting.get(SettingBoxKey.anonymousProgress) != true;
+
+  /// Account used exclusively to read resume positions.
+  static Account get progress =>
+      progressFollowsHeartbeat ? heartbeat : get(.progress);
+
+  /// A null selection follows subsequent changes to the recording account.
+  static Future<void> setProgressAccount(Account? selection) async {
+    final account = selection ?? AnonymousAccount();
+    await Future.wait([
+      if (account != get(.progress)) set(.progress, account),
+      if (selection is AnonymousAccount)
+        GStorage.setting.put(SettingBoxKey.anonymousProgress, true)
+      else
+        GStorage.setting.delete(SettingBoxKey.anonymousProgress),
+    ]);
+  }
   static Account get history {
     final heartbeat = Accounts.heartbeat;
     if (heartbeat is AnonymousAccount) {

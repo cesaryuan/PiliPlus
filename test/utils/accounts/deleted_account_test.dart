@@ -7,6 +7,7 @@ import 'package:PiliPlus/utils/storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
 
+/// Provide the device id that account persistence writes alongside credentials.
 LoginAccount _account() => LoginAccount(
   BiliCookieJar.fromJson({
     'DedeUserID': '123',
@@ -14,6 +15,8 @@ LoginAccount _account() => LoginAccount(
   }),
   'access-key',
   'refresh-token',
+  {},
+  'test-buvid',
 );
 
 void main() {
