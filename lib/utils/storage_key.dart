@@ -1,7 +1,6 @@
 // ignore_for_file: constant_identifier_names
 
 abstract final class SettingBoxKey {
-  static const String anonymousProgress = 'anonymousProgress';
   static const String fullscreenLayout = 'fullscreenLayout';
   static const String videoPaneRatio = 'videoPaneRatio';
 

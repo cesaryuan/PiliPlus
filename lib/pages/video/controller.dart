@@ -66,7 +66,6 @@ import 'package:PiliPlus/services/download/download_library_service.dart';
 import 'package:PiliPlus/services/download/download_service.dart';
 import 'package:PiliPlus/services/pip_overlay_service.dart';
 import 'package:PiliPlus/utils/accounts.dart';
-import 'package:PiliPlus/utils/accounts/account.dart';
 import 'package:PiliPlus/utils/connectivity_utils.dart';
 import 'package:PiliPlus/utils/danmaku_density_trend.dart';
 import 'package:PiliPlus/utils/extension/iterable_ext.dart';
@@ -186,7 +185,8 @@ class VideoDetailController extends GetxController
   String? audioUrl;
   Duration? defaultST;
   PlaybackResume _playbackResume = PlaybackResume();
-  final _playInfoByMid = <int, Future<LoadingState<PlayInfoData>>>{};
+  Future<LoadingState<PlayInfoData>>? _playInfoFuture;
+  int? _playInfoMid;
   bool _initialProgressSelected = false;
   int _sourceRevision = 0;
   Duration? playedTime;
@@ -1208,11 +1208,11 @@ class VideoDetailController extends GetxController
     final revision = _sourceRevision;
     final requestedBvid = bvid;
     final requestedCid = cid.value;
-    final progressAccount = Accounts.progress;
+    final recordingMid = Accounts.get(AccountType.heartbeat).mid;
     final videoMid = Accounts.get(AccountType.video).mid;
     bool isCurrent() => _ownsPlayback && revision == _sourceRevision &&
         requestedBvid == bvid && requestedCid == cid.value &&
-        progressAccount.mid == Accounts.progress.mid &&
+        recordingMid == Accounts.get(AccountType.heartbeat).mid &&
         videoMid == Accounts.get(AccountType.video).mid;
     bool? netIsWiFi;
     if (!_autoPlayNetworkChecked) {
@@ -1250,19 +1250,15 @@ class VideoDetailController extends GetxController
     }
 
     if (!isCurrent()) return;
-    // Warm the normal metadata request even when an explicit history entry
-    // supplies the start time. Reuse it when the two account roles coincide.
-    unawaited(_getPlayInfo(Accounts.heartbeat));
-    final needsResumeInfo = !_initialProgressSelected &&
-        progressAccount.mid != videoMid && defaultST == null &&
-        args['progress'] == null && playedTime == null;
-    final resumeFuture = needsResumeInfo ? _getPlayInfo(progressAccount) : null;
+    final playInfoFuture = _getPlayInfo();
     final result = await _getVideoUrl(VideoQuality.hdrVivid.code);
     if (!isCurrent()) return;
 
     PlayInfoData? resumeInfo;
-    if (result is Success && resumeFuture != null) {
-      resumeInfo = (await resumeFuture).dataOrNull;
+    if (result is Success && !_initialProgressSelected &&
+        recordingMid != videoMid && defaultST == null &&
+        args['progress'] == null && playedTime == null) {
+      resumeInfo = (await playInfoFuture).dataOrNull;
       if (!isCurrent()) return;
     }
 
@@ -1281,7 +1277,7 @@ class VideoDetailController extends GetxController
         if (progress != null) {
           defaultST = Duration(milliseconds: progress);
         } else if (defaultST == null && playedTime == null) {
-          if (progressAccount.mid == videoMid) {
+          if (recordingMid == videoMid) {
             defaultST = _resolvePlayUrlStartTime(
               lastPlayTime: data.lastPlayTime,
               lastPlayCid: data.lastPlayCid,
@@ -1768,18 +1764,16 @@ class VideoDetailController extends GetxController
     return (_actualVideoType ?? videoType) != VideoType.ugc;
   }
 
-  /// Shares one request per account and source across metadata and resume reads.
-  Future<LoadingState<PlayInfoData>> _getPlayInfo(Account account) {
-    return _playInfoByMid.putIfAbsent(
-      account.mid,
-      () => VideoHttp.playInfo(
-        account: account,
-        bvid: bvid,
-        cid: cid.value,
-        seasonId: seasonId,
-        epId: epId,
-      ).catchError((Object e) => Error(e.toString())),
-    );
+  Future<LoadingState<PlayInfoData>> _getPlayInfo() {
+    final mid = Accounts.get(AccountType.heartbeat).mid;
+    if (_playInfoMid != mid) _playInfoFuture = null;
+    _playInfoMid = mid;
+    return _playInfoFuture ??= VideoHttp.playInfo(
+      bvid: bvid,
+      cid: cid.value,
+      seasonId: seasonId,
+      epId: epId,
+    ).catchError((Object e) => Error(e.toString()));
   }
 
   Future<void> _queryPlayInfo() async {
@@ -1787,14 +1781,12 @@ class VideoDetailController extends GetxController
     final requestedCid = cid.value;
     final requestedBvid = bvid;
     final recordingMid = Accounts.get(AccountType.heartbeat).mid;
-    final progressAccount = Accounts.progress;
     bool isCurrent() => _ownsPlayback && revision == _sourceRevision &&
         requestedCid == cid.value && requestedBvid == bvid &&
         recordingMid == Accounts.get(AccountType.heartbeat).mid &&
-        progressAccount.mid == Accounts.progress.mid &&
         plPlayerController.isCurrentVideoSource(bvid: requestedBvid, cid: requestedCid);
     vttSubtitlesIndex.value = 0;
-    final res = await _getPlayInfo(Accounts.heartbeat);
+    final res = await _getPlayInfo();
     if (!isCurrent()) return;
     vttSubtitles.clear();
     // 副字幕不跨 P/视频保留;同时清掉 mpv 的 secondary-sid 选项,
@@ -1825,11 +1817,7 @@ class VideoDetailController extends GetxController
 
       if (isUgc && continuePlayingPart) {
         continuePlayingPart = false;
-        // The selected progress account owns both the timestamp and the last part.
-        final lastCid = recordingMid == progressAccount.mid
-            ? response.lastPlayCid
-            : (await _getPlayInfo(progressAccount)).dataOrNull?.lastPlayCid;
-        if (!isCurrent()) return;
+        final lastCid = response.lastPlayCid;
         if (lastCid != null && lastCid != 0 && lastCid != cid.value) {
           try {
             final pages = ugcIntroCtr.videoDetail.value.pages;
@@ -1970,7 +1958,7 @@ class VideoDetailController extends GetxController
     _pendingAudioSyncPosition = null;
     _sourceRevision++;
     isQuerying = false;
-    _playInfoByMid.clear();
+    _playInfoFuture = null;
     _initialProgressSelected = false;
     _playbackResume = PlaybackResume();
     _dmTrendTaskId++;

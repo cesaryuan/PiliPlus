@@ -30,9 +30,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 
 class _VideoAccount extends Fake implements LoginAccount {
-  _VideoAccount([this.mid = 1]);
   @override
-  final int mid;
+  int get mid => 1;
   @override
   bool get isLogin => true;
 }
@@ -122,7 +121,6 @@ void main() {
   final requestedPaths = <String>[];
   Completer<Map<String, Object>>? playInfoResponse;
   Completer<void>? playInfoRequested;
-  int? independentProgressMid;
   const playUrlData = {
     'quality': 64,
     'timelength': 7200000,
@@ -158,10 +156,7 @@ void main() {
         Object data = const {'b_3': 'test', 'b_4': 'test'};
         if (options.path == Api.playInfo) {
           if (playInfoRequested?.isCompleted == false) playInfoRequested!.complete();
-          final account = options.extra['account'] as Account?;
-          data = independentProgressMid != null && account?.mid == independentProgressMid
-              ? {'last_play_time': 42000, 'last_play_cid': 1}
-              : await playInfoResponse!.future;
+          data = await playInfoResponse!.future;
         } else if (VideoType.values.any((type) => type.api == options.path)) {
           data = options.path == VideoType.ugc.api ? playUrlData : const {
             'video_info': playUrlData,
@@ -176,9 +171,6 @@ void main() {
       }));
   });
   setUp(() {
-    independentProgressMid = null;
-    Accounts.accountMode[AccountType.progress.index] = AnonymousAccount();
-    Accounts.accountMode[AccountType.heartbeat.index] = AnonymousAccount();
     reportedProgress.clear();
     requestedPaths.clear();
     playInfoResponse = Completer<Map<String, Object>>();
@@ -253,18 +245,6 @@ void main() {
     await query;
     expect(page.defaultST, history);
   });
-
-  for (final type in VideoType.values) {
-    test('independent $type progress resumes from C while B records and A streams', () async {
-      Accounts.accountMode[AccountType.heartbeat.index] = _VideoAccount(2);
-      Accounts.accountMode[AccountType.progress.index] = _VideoAccount(3);
-      independentProgressMid = 3;
-      final page = videoPage(type);
-      playInfoResponse!.complete({'last_play_time': 53000, 'last_play_cid': 1});
-      await page.queryVideoUrl(reinitializePlayer: false);
-      expect(page.defaultST, const Duration(seconds: 42));
-    });
-  }
 
   testWidgets('last user choice waits for native loading and wins over Media.start', (tester) async {
     await mount(tester);
