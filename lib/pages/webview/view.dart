@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io' show Platform;
 
+import 'package:PiliPlus/common/widgets/flutter/popup_menu.dart';
 import 'package:PiliPlus/common/widgets/route_aware_mixin.dart'
     show routeObserver;
 import 'package:PiliPlus/common/widgets/selection_text.dart';
@@ -97,7 +98,7 @@ class _WebviewPageState extends State<WebviewPage> with RouteAware {
 
   List<Widget> get _actions {
     return [
-      PopupMenuButton<WebviewMenuItem>(
+      StaticPopupMenuButton<WebviewMenuItem>(
         onSelected: _handleMenuItem,
         itemBuilder: (context) => <PopupMenuEntry<WebviewMenuItem>>[
           ...WebviewMenuItem.values
@@ -562,7 +563,7 @@ class _LinuxContextMenuButton extends StatefulWidget {
 
 class _LinuxContextMenuButtonState extends State<_LinuxContextMenuButton> {
   static const _channel = MethodChannel(
-    'com.example.piliplus/linux_context_menu',
+    'com.example.pilinara/linux_context_menu',
   );
   static int _nextRequestId = 0;
   int? _requestId;

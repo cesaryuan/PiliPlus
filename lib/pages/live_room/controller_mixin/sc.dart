@@ -8,6 +8,7 @@ mixin _LiveSCMixin on GetxController, _LiveDataMixin {
 
   final superChatType = Pref.superChatType;
   late final showSuperChat = superChatType != SuperChatType.disable;
+  final superChatTimeType = Pref.superChatTimeType;
   late final RxList<SuperChatItem> superChatMsg = <SuperChatItem>[].obs;
 
   late final RxInt pageIndex = 0.obs;
@@ -33,11 +34,13 @@ mixin _LiveSCMixin on GetxController, _LiveDataMixin {
 
   @override
   void onClose() {
-    pageController?.dispose();
-    pageController = null;
-    if (showSuperChat) {
-      superChatMsg.clear();
-      if (enableFSSC) fsSC.value = null;
+    if (!isInPipMode.value) {
+      pageController?.dispose();
+      pageController = null;
+      if (showSuperChat) {
+        superChatMsg.clear();
+        if (enableFSSC) fsSC.value = null;
+      }
     }
     super.onClose();
   }

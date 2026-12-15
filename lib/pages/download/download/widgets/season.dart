@@ -1,27 +1,33 @@
 import 'package:PiliPlus/common/style.dart';
 import 'package:PiliPlus/common/widgets/badge.dart';
-import 'package:PiliPlus/common/widgets/dialog/dialog.dart';
 import 'package:PiliPlus/common/widgets/dialog/simple_dialog_option.dart';
 import 'package:PiliPlus/common/widgets/image/network_img_layer.dart';
 import 'package:PiliPlus/common/widgets/select_mask.dart';
 import 'package:PiliPlus/models_new/download/bili_download_entry_info.dart';
+import 'package:PiliPlus/models_new/download/download_folder.dart';
 import 'package:PiliPlus/models_new/download/download_info.dart';
 import 'package:PiliPlus/pages/common/multi_select/base.dart';
 import 'package:PiliPlus/pages/download/page/view.dart';
+import 'package:PiliPlus/pages/download/utils/cache_delete_confirm.dart';
+import 'package:PiliPlus/pages/download/utils/card_menu.dart';
 import 'package:PiliPlus/services/download/download_service.dart';
 import 'package:PiliPlus/utils/platform_utils.dart';
-import 'package:PiliPlus/utils/storage.dart';
 import 'package:get/get_core/src/get_main.dart';
 import 'package:get/get_navigation/src/extension_navigation.dart';
 import 'package:material_ui/material_ui.dart';
 
-class SeasonInfoItem extends StatelessWidget {
+/// 合集卡片：一个 UGC 合集就是一个合集，PGC 一季走 [PageInfoItem]。
+///
+/// 多选对象由 [selectable] 给出：在缓存首页就是这张卡片对应的
+/// [DownloadSeasonInfo]，在手动文件夹里则是那张卡片的替身条目。
+class SeasonInfoItem<T extends MultiSelectData> extends StatelessWidget {
   const SeasonInfoItem({
     super.key,
     required this.controller,
     required this.downloadService,
     required this.season,
     required this.seasonInfo,
+    required this.selectable,
     required this.enableMultiSelect,
     required this.progress,
     required this.updateSeasonDm,
@@ -31,10 +37,13 @@ class SeasonInfoItem extends StatelessWidget {
     required this.updateSeasonSeasonInfo,
   });
 
-  final BaseMultiSelectMixin<DownloadSeasonInfo> controller;
+  final BaseMultiSelectMixin<T> controller;
   final DownloadService downloadService;
   final DownloadSeasonInfo season;
   final SeasonInfo seasonInfo;
+
+  /// 多选时被勾选的对象。
+  final T selectable;
   final bool enableMultiSelect;
   final ChangeNotifier progress;
   final ValueChanged<DownloadSeasonInfo> updateSeasonDm;
@@ -47,84 +56,80 @@ class SeasonInfoItem extends StatelessWidget {
   Widget build(BuildContext context) {
     final colorScheme = ColorScheme.of(context);
 
-    void onLongPress() => enableMultiSelect
-        ? null
-        : showDialog(
-            context: context,
-            builder: (context) => SimpleDialog(
-              clipBehavior: Clip.hardEdge,
-              contentPadding: const EdgeInsets.symmetric(vertical: 12),
-              children: [
-                DialogOption(
-                  onPressed: () {
-                    Get.back();
-                    showConfirmDialog(
-                      context: context,
-                      title: const Text('确定删除？'),
-                      onConfirm: () async {
-                        for (final pageInfo in season.pages) {
-                          await GStorage.watchProgress.deleteAll(
-                            pageInfo.entries.map((e) => e.cid.toString()),
-                          );
-                          downloadService.deletePage(
-                            pageDirPath: pageInfo.dirPath,
-                          );
-                        }
-                      },
-                    );
-                  },
-                  child: const Text('删除'),
-                ),
-                DialogOption(
-                  onPressed: () {
-                    Get.back();
-                    updateSeasonDm(season);
-                  },
-                  child: const Text('更新弹幕'),
-                ),
-                DialogOption(
-                  onPressed: () {
-                    Get.back();
-                    updateSeasonSeg(season);
-                  },
-                  child: const Text('更新片段'),
-                ),
-                DialogOption(
-                  onPressed: () {
-                    Get.back();
-                    updateSeasonSeasonInfo(season);
-                  },
-                  child: const Text('更新合集信息'),
-                ),
-                DialogOption(
-                  onPressed: () {
-                    Get.back();
-                    updateSeasonVolume(season);
-                  },
-                  child: const Text('更新音量均衡'),
-                ),
-                DialogOption(
-                  onPressed: () {
-                    Get.back();
-                    updateSeasonPlayInfo(season);
-                  },
-                  child: const Text('更新字幕、分段信息'),
-                ),
-              ],
+    void onLongPress() {
+      if (enableMultiSelect) {
+        return;
+      }
+      final menuContext = context;
+      showDialog(
+        context: context,
+        builder: (context) => SimpleDialog(
+          clipBehavior: Clip.hardEdge,
+          contentPadding: const EdgeInsets.symmetric(vertical: 12),
+          children: [
+            DialogOption(
+              onPressed: () {
+                Get.back();
+                confirmDeletePages(
+                  context: menuContext,
+                  downloadService: downloadService,
+                  pages: season.pages,
+                  title: '确定删除该合集？',
+                );
+              },
+              child: const Text('删除', style: TextStyle(fontSize: 14)),
             ),
-          );
+            DialogOption(
+              onPressed: () {
+                Get.back();
+                updateSeasonDm(season);
+              },
+              child: const Text('更新弹幕', style: TextStyle(fontSize: 14)),
+            ),
+            DialogOption(
+              onPressed: () {
+                Get.back();
+                updateSeasonSeg(season);
+              },
+              child: const Text('更新片段'),
+            ),
+            DialogOption(
+              onPressed: () {
+                Get.back();
+                updateSeasonSeasonInfo(season);
+              },
+              child: const Text('更新合集信息'),
+            ),
+            DialogOption(
+              onPressed: () {
+                Get.back();
+                updateSeasonVolume(season);
+              },
+              child: const Text('更新音量均衡'),
+            ),
+            DialogOption(
+              onPressed: () {
+                Get.back();
+                updateSeasonPlayInfo(season);
+              },
+              child: const Text('更新字幕、分段信息'),
+            ),
+          ],
+        ),
+      );
+    }
 
     return Material(
       type: MaterialType.transparency,
       child: InkWell(
         onTap: () {
           if (controller.enableMultiSelect.value) {
-            controller.onSelect(season);
+            controller.onSelect(selectable);
             return;
           }
           Get.to(
             DownloadPagePage(
-              seasonInfo: seasonInfo,
+              seasonKey: season.playlistKey,
               progress: progress,
             ),
           );
@@ -162,7 +167,7 @@ class SeasonInfoItem extends StatelessWidget {
                     type: .gray,
                   ),
                   Positioned.fill(
-                    child: selectMask(colorScheme, season.checked),
+                    child: selectMask(colorScheme, selectable.checked),
                   ),
                 ],
               ),
@@ -187,15 +192,30 @@ class SeasonInfoItem extends StatelessWidget {
                       crossAxisAlignment: .end,
                       mainAxisAlignment: .spaceBetween,
                       children: [
-                        Text(
-                          seasonInfo.uname,
-                          style: TextStyle(
-                            fontSize: 12,
-                            height: 1.6,
-                            color: colorScheme.outline,
+                        Expanded(
+                          child: Text(
+                            seasonInfo.uname,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              height: 1.6,
+                              color: colorScheme.outline,
+                            ),
                           ),
                         ),
-                        // pageInfo.entries.first.moreBtn(colorScheme),
+                        season.pages.first.entries.first.moreBtn(
+                          colorScheme,
+                          extraItemsBuilder: (menuContext) =>
+                              buildGroupCardMenuItems(
+                                context: menuContext,
+                                entries: [
+                                  for (final page in season.pages)
+                                    ...page.entries,
+                                ],
+                                item: season.toFolderItem(),
+                              ),
+                        ),
                       ],
                     ),
                   ],

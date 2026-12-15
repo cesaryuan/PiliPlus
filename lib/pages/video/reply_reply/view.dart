@@ -39,6 +39,7 @@ class VideoReplyReplyPanel extends CommonSlidePage {
     required this.isVideoDetail,
     required this.replyType,
     this.isNested = false,
+    this.heroTag,
     this.upMid,
   });
   final int? id;
@@ -49,6 +50,7 @@ class VideoReplyReplyPanel extends CommonSlidePage {
   final bool isVideoDetail;
   final int replyType;
   final bool isNested;
+  final String? heroTag;
   final Int64? upMid;
 
   static Future<void>? toReply({
@@ -227,7 +229,8 @@ class _VideoReplyReplyPanelState extends State<VideoReplyReplyPanel>
             needDivider: false,
             onReply: (replyItem) => controller.onReply(replyItem, index: -1),
             upMid: widget.upMid ?? controller.upMid,
-            onCheckReply: controller.onCheckReply,
+            getTag: () => widget.heroTag,
+      onCheckReply: (item) => controller.onCheckReply(item, isManual: true),
           ),
         ),
         SliverToBoxAdapter(
@@ -358,7 +361,8 @@ class _VideoReplyReplyPanelState extends State<VideoReplyReplyPanel>
                 replyItem: node.reply,
                 replyLevel: 2,
                 upMid: controller.upMid,
-                onCheckReply: controller.onCheckReply,
+                getTag: () => widget.heroTag,
+      onCheckReply: (item) => controller.onCheckReply(item, isManual: true),
                 needDivider: false,
                 depth: node.depth,
                 reason: node.reason,
@@ -415,7 +419,8 @@ class _VideoReplyReplyPanelState extends State<VideoReplyReplyPanel>
           ? _onJumpToParent
           : (replyItem) => _showDialogue(context, replyItem),
       getReplyChain: () => controller.getParentChain(index, firstFloor),
-      onCheckReply: controller.onCheckReply,
+      getTag: () => widget.heroTag,
+      onCheckReply: (item) => controller.onCheckReply(item, isManual: true),
     );
   }
 
@@ -435,6 +440,7 @@ class _VideoReplyReplyPanelState extends State<VideoReplyReplyPanel>
         replyType: widget.replyType,
         isVideoDetail: true,
         isNested: widget.isNested,
+        heroTag: widget.heroTag,
       ),
     );
   }

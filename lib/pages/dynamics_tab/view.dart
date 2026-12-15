@@ -104,6 +104,10 @@ class _DynamicsTabPageState extends State<DynamicsTabPage>
       onRemove: (idStr) => controller.onRemove(index, idStr),
       onBlock: () => controller.onBlock(index),
       onUnfold: () => controller.onUnfold(item, index),
+      onUpdate: (newItem) {
+        list[index] = newItem;
+        controller.loadingState.refresh();
+      },
     );
   }
 }

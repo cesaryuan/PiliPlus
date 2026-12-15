@@ -122,6 +122,57 @@ mixin BaseDownloadActionMixin<
     return isSuccess;
   }
 
+  Future<void> updateSeasonDm(DownloadSeasonInfo season) => updateSeason(
+    season,
+    (e) => downloadService.downloadDanmaku(entry: e, isUpdate: true),
+  );
+
+  Future<void> updateSeasonSeg(DownloadSeasonInfo season) =>
+      updateSeason(season, downloadService.updateSegments);
+
+  Future<void> updateSeasonVolume(DownloadSeasonInfo season) =>
+      updateSeason(season, downloadService.updateVolume);
+
+  Future<void> updateSeasonPlayInfo(DownloadSeasonInfo season) =>
+      updateSeason(season, downloadService.updatePlayInfo);
+
+  Future<void> updateSeasonSeasonInfo(DownloadSeasonInfo season) =>
+      updateSeason(
+        season,
+        downloadService.updateSeasonInfo,
+      ).then(downloadService.refreshIfUpdated);
+
+  Future<bool> updateSeason(
+    DownloadSeasonInfo season,
+    Future<bool> Function(BiliDownloadEntryInfo e) toElement,
+  ) async {
+    if (checkUpdateCount(
+      season.pages.fold(0, (a, b) => a + b.entries.length),
+    )) {
+      return false;
+    }
+
+    bool dismiss = false;
+    SmartDialog.showLoading(onDismiss: () => dismiss = true);
+
+    bool isSuccess = true;
+    for (final page in season.pages) {
+      if (dismiss) break;
+      for (final chunk in page.entries.mapChunked(
+        kUpdateConcurrency,
+        toElement,
+      )) {
+        final res = await Future.wait(chunk);
+        if (res.any((e) => !e)) isSuccess = false;
+        if (dismiss) break;
+      }
+    }
+
+    toastUpdateResult(dismiss, isSuccess);
+
+    return isSuccess;
+  }
+
   Future<bool> onUpdate(
     Future<bool> Function(BiliDownloadEntryInfo e) toElement,
   );

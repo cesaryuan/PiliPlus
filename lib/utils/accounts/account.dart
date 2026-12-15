@@ -136,11 +136,16 @@ class LoginAccount extends Account {
     cookieJar.setBuvid3();
   }
 
+  /// 导入旧测试版的备份时，只恢复当前支持的账号角色。
   factory LoginAccount.fromJson(Map json) => LoginAccount(
     BiliCookieJar.fromJson(json['cookies']),
     json['accessKey'],
     json['refresh'],
-    (json['type'] as Iterable?)?.map((i) => AccountType.values[i]).toSet(),
+    (json['type'] as Iterable?)
+        ?.cast<int>()
+        .map(AccountType.values.elementAtOrNull)
+        .nonNulls
+        .toSet(),
     json['buvid'],
   );
 

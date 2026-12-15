@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:PiliPlus/common/widgets/gesture/horizontal_drag_gesture_recognizer.dart'
@@ -5,6 +6,8 @@ import 'package:PiliPlus/common/widgets/gesture/horizontal_drag_gesture_recogniz
 import 'package:PiliPlus/common/widgets/pair.dart';
 import 'package:PiliPlus/http/constants.dart';
 import 'package:PiliPlus/models/common/bar_hide_type.dart';
+import 'package:PiliPlus/models/common/danmaku/danmaku_font_sync_mode.dart';
+import 'package:PiliPlus/models/common/dm_chart_source.dart';
 import 'package:PiliPlus/models/common/dynamic/dynamic_badge_mode.dart';
 import 'package:PiliPlus/models/common/dynamic/dynamics_type.dart';
 import 'package:PiliPlus/models/common/dynamic/up_panel_position.dart';
@@ -17,6 +20,7 @@ import 'package:PiliPlus/models/common/rcmd_source.dart';
 import 'package:PiliPlus/models/common/reply/reply_sort_type.dart';
 import 'package:PiliPlus/models/common/sponsor_block/segment_type.dart';
 import 'package:PiliPlus/models/common/sponsor_block/skip_type.dart';
+import 'package:PiliPlus/models/common/super_chat_time_type.dart';
 import 'package:PiliPlus/models/common/super_chat_type.dart';
 import 'package:PiliPlus/models/common/super_resolution_type.dart';
 import 'package:PiliPlus/models/common/theme/theme_type.dart';
@@ -31,10 +35,12 @@ import 'package:PiliPlus/pages/setting/pages/fullscreen_sc.dart'
 import 'package:PiliPlus/plugin/pl_player/models/audio_output_type.dart';
 import 'package:PiliPlus/plugin/pl_player/models/bottom_progress_behavior.dart';
 import 'package:PiliPlus/plugin/pl_player/models/fullscreen_mode.dart';
+import 'package:PiliPlus/plugin/pl_player/models/fullscreen_layout.dart';
 import 'package:PiliPlus/plugin/pl_player/models/hwdec_type.dart';
 import 'package:PiliPlus/plugin/pl_player/models/play_repeat.dart';
 import 'package:PiliPlus/utils/device_utils.dart';
 import 'package:PiliPlus/utils/extension/iterable_ext.dart';
+import 'package:PiliPlus/utils/extension/num_ext.dart';
 import 'package:PiliPlus/utils/global_data.dart';
 import 'package:PiliPlus/utils/login_utils.dart';
 import 'package:PiliPlus/utils/platform_utils.dart';
@@ -47,6 +53,16 @@ import 'package:flutter/foundation.dart';
 import 'package:get/get.dart';
 import 'package:hive_ce/hive.dart';
 import 'package:material_ui/material_ui.dart';
+
+/// 关键词过滤规则列表的匹配入口，语义等价于逐项独立匹配、命中任一。
+extension RegExpListMatch on List<RegExp> {
+  bool hasMatch(String input) {
+    for (final rule in this) {
+      if (rule.hasMatch(input)) return true;
+    }
+    return false;
+  }
+}
 
 abstract final class Pref {
   static final Box _setting = GStorage.setting;
@@ -63,11 +79,224 @@ abstract final class Pref {
     ),
   );
 
-  static Set<int> get blackMids =>
-      _localCache.get(LocalCacheKey.blackMids, defaultValue: <int>{});
+  static double? get videoPaneRatio {
+    final value = _setting.get(SettingBoxKey.videoPaneRatio);
+    return value is num && value.isFinite && value > 0 && value < 1
+        ? value.toDouble()
+        : null;
+  }
+
+  static Future<void> saveVideoPaneRatio(double? ratio) => ratio == null
+      ? _setting.delete(SettingBoxKey.videoPaneRatio)
+      : _setting.put(SettingBoxKey.videoPaneRatio, ratio);
+
+  static Set<int> get blackMids {
+    final data = _localCache.get(
+      LocalCacheKey.blackMids,
+      defaultValue: <int>{},
+    );
+    // 处理 JSON 导入时可能为 List 的情况
+    if (data is List) {
+      final set = data.whereType<int>().toSet();
+      if (set.isNotEmpty) {
+        _localCache.put(LocalCacheKey.blackMids, set);
+      }
+      return set;
+    }
+    return data is Set<int> ? data : <int>{};
+  }
 
   static set blackMids(Set<int> blackMidsSet) =>
       _localCache.put(LocalCacheKey.blackMids, blackMidsSet);
+
+  static Set<int> get dynamicsBlockedMids {
+    final data = _localCache.get(
+      LocalCacheKey.dynamicsBlockedMids,
+      defaultValue: <int>{},
+    );
+    // 处理 JSON 导入时可能为 List 的情况
+    if (data is List) {
+      final set = data.whereType<int>().toSet();
+      if (set.isNotEmpty) {
+        _localCache.put(LocalCacheKey.dynamicsBlockedMids, set);
+      }
+      return set;
+    }
+    return data is Set<int> ? data : <int>{};
+  }
+
+  static set dynamicsBlockedMids(Set<int> blockedMidsSet) {
+    _localCache.put(LocalCacheKey.dynamicsBlockedMids, blockedMidsSet);
+  }
+
+  static Map<int, String> get whitelistMids {
+    final data = _localCache.get(LocalCacheKey.whitelistMids);
+
+    if (data is Set) {
+      final map = <int, String>{};
+      for (final mid in data) {
+        if (mid is int) {
+          map[mid] = 'UID:$mid';
+        }
+      }
+      _localCache.put(LocalCacheKey.whitelistMids, map);
+      return map;
+    }
+
+    if (data is Map) {
+      final map = <int, String>{};
+      for (final entry in data.entries) {
+        final key = entry.key;
+        final value = entry.value;
+
+        int? uid;
+        if (key is int) {
+          uid = key;
+        } else if (key is String) {
+          uid = int.tryParse(key);
+        }
+
+        if (uid != null && value is String) {
+          map[uid] = value;
+        }
+      }
+
+      if (map.isNotEmpty && data.keys.first is! int) {
+        _localCache.put(LocalCacheKey.whitelistMids, map);
+      }
+
+      return map;
+    }
+
+    return <int, String>{};
+  }
+
+  static set whitelistMids(Map<int, String> whitelistMidsMap) {
+    _localCache.put(LocalCacheKey.whitelistMids, whitelistMidsMap);
+  }
+
+  static Map<int, String> get recommendBlockedMids {
+    final data = _localCache.get(LocalCacheKey.recommendBlockedMids);
+
+    // 向后兼容：如果是旧的 Set<int> 格式，转换为 Map<int, String>
+    if (data is Set) {
+      final map = <int, String>{};
+      for (final mid in data) {
+        if (mid is int) {
+          map[mid] = 'UID:$mid'; // 旧数据使用默认名称
+        }
+      }
+      // 自动迁移数据
+      _localCache.put(LocalCacheKey.recommendBlockedMids, map);
+      return map;
+    }
+
+    // 如果是新格式 Map，需要处理 key 可能是 String 的情况（JSON 导入）
+    if (data is Map) {
+      final map = <int, String>{};
+      for (final entry in data.entries) {
+        final key = entry.key;
+        final value = entry.value;
+
+        // 处理 key：可能是 int 或 String（JSON 导入时）
+        int? uid;
+        if (key is int) {
+          uid = key;
+        } else if (key is String) {
+          uid = int.tryParse(key);
+        }
+
+        // 处理 value：确保是 String
+        if (uid != null && value is String) {
+          map[uid] = value;
+        }
+      }
+
+      // 如果经过转换，保存标准格式
+      if (map.isNotEmpty && data.keys.first is! int) {
+        _localCache.put(LocalCacheKey.recommendBlockedMids, map);
+      }
+
+      return map;
+    }
+
+    // 默认返回空 Map
+    return <int, String>{};
+  }
+
+  static set recommendBlockedMids(Map<int, String> blockedMidsMap) {
+    _localCache.put(LocalCacheKey.recommendBlockedMids, blockedMidsMap);
+  }
+
+  static Map<int, String> get replyBlockedMids {
+    final data = _localCache.get(LocalCacheKey.replyBlockedMids);
+
+    if (data is Set) {
+      final map = <int, String>{};
+      for (final mid in data) {
+        if (mid is int) {
+          map[mid] = 'UID:$mid';
+        }
+      }
+      _localCache.put(LocalCacheKey.replyBlockedMids, map);
+      return map;
+    }
+
+    if (data is Map) {
+      final map = <int, String>{};
+      for (final entry in data.entries) {
+        final key = entry.key;
+        final value = entry.value;
+        int? uid;
+        if (key is int) {
+          uid = key;
+        } else if (key is String) {
+          uid = int.tryParse(key);
+        }
+        if (uid != null && value is String) {
+          map[uid] = value;
+        }
+      }
+      if (map.isNotEmpty && data.keys.first is! int) {
+        _localCache.put(LocalCacheKey.replyBlockedMids, map);
+      }
+      return map;
+    }
+
+    return <int, String>{};
+  }
+
+  static set replyBlockedMids(Map<int, String> blockedMidsMap) {
+    _localCache.put(LocalCacheKey.replyBlockedMids, blockedMidsMap);
+  }
+
+  static Map<int, String> get remarkMids {
+    final data = _localCache.get(LocalCacheKey.remarkMids);
+    if (data is Map) {
+      final map = <int, String>{};
+      for (final entry in data.entries) {
+        final key = entry.key;
+        final value = entry.value;
+        int? uid;
+        if (key is int) {
+          uid = key;
+        } else if (key is String) {
+          uid = int.tryParse(key);
+        }
+        if (uid != null && value is String) {
+          map[uid] = value;
+        }
+      }
+      if (map.isNotEmpty && data.keys.first is! int) {
+        _localCache.put(LocalCacheKey.remarkMids, map);
+      }
+      return map;
+    }
+    return <int, String>{};
+  }
+
+  static set remarkMids(Map<int, String> v) =>
+      _localCache.put(LocalCacheKey.remarkMids, v);
 
   static RuleFilter get danmakuFilterRule => _localCache.get(
     LocalCacheKey.danmakuFilterRules,
@@ -237,6 +466,13 @@ abstract final class Pref {
     defaultValue: VideoQuality.high1080.code,
   );
 
+  /// 半屏默认画质。null = 跟随全屏默认画质
+  static int? get defaultVideoQaHalfScreen {
+    final val = _setting.get(SettingBoxKey.defaultVideoQaHalfScreen);
+    if (val == null || val == -1) return null;
+    return val as int;
+  }
+
   static int get defaultAudioQa => _setting.get(
     SettingBoxKey.defaultAudioQa,
     defaultValue: AudioQuality.hiRes.code,
@@ -283,11 +519,22 @@ abstract final class Pref {
     return CDNService.backupUrl;
   }
 
+  static String? get customCDNUrl {
+    final value = _setting.get(SettingBoxKey.customCDNUrl);
+    return value is String && value.isNotEmpty ? value : null;
+  }
+
   static String get banWordForRecommend =>
       _setting.get(SettingBoxKey.banWordForRecommend, defaultValue: '');
 
+  static String get banWordForRecommendUpName =>
+      _setting.get(SettingBoxKey.banWordForRecommendUpName, defaultValue: '');
+
   static String get banWordForReply =>
       _setting.get(SettingBoxKey.banWordForReply, defaultValue: '');
+
+  static String get banWordForReplyUpName =>
+      _setting.get(SettingBoxKey.banWordForReplyUpName, defaultValue: '');
 
   static String get banWordForZone =>
       _setting.get(SettingBoxKey.banWordForZone, defaultValue: '');
@@ -295,17 +542,45 @@ abstract final class Pref {
   static bool get appRcmd =>
       _setting.get(SettingBoxKey.appRcmd, defaultValue: true);
 
-  /// 首页推荐来源。新键优先，旧版本只存了 [appRcmd] 布尔值，按原语义映射。
-  static RcmdSource get rcmdSource {
-    final index = _setting.get(
-      SettingBoxKey.rcmdSource,
-      defaultValue: -1,
-    );
-    if (index >= 0 && index < RcmdSource.values.length) {
-      return RcmdSource.values[index];
+  static List<RcmdSource> get rcmdSources {
+    final stored = _setting.get(SettingBoxKey.rcmdSources);
+    if (stored is List) {
+      final sources = <RcmdSource>[];
+      for (final name in stored) {
+        final source = RcmdSource.values.where((e) => e.name == name).firstOrNull;
+        if (source != null && !sources.contains(source)) sources.add(source);
+      }
+      if (sources.isNotEmpty) return sources;
     }
-    return appRcmd ? RcmdSource.app : RcmdSource.web;
+    // 本地旧模式的 2 是 App+Web，上游旧来源的 2 是 PC。
+    switch (_setting.get(SettingBoxKey.rcmdMode)) {
+      case 0: return [RcmdSource.app];
+      case 1: return [RcmdSource.web];
+      case 2: return [RcmdSource.app, RcmdSource.web];
+    }
+    final legacy = _setting.get(SettingBoxKey.rcmdSource);
+    if (legacy is int && legacy >= 0 && legacy < RcmdSource.values.length) {
+      return [RcmdSource.values[legacy]];
+    }
+    return [appRcmd ? RcmdSource.app : RcmdSource.web];
   }
+
+  static Future<void> setRcmdSources(List<RcmdSource> sources) async {
+    if (sources.isEmpty) return;
+    await _setting.put(SettingBoxKey.rcmdSources,
+        sources.map((e) => e.name).toSet().toList());
+  }
+
+  static bool get removeBlockedRcmd =>
+      _setting.get(SettingBoxKey.removeBlockedRcmd, defaultValue: false);
+
+  static int get rcmdLoadLimit {
+    final value = _setting.get(SettingBoxKey.rcmdLoadLimit);
+    return value is int && value > 0 ? value : 0;
+  }
+
+  static Future<void> setRcmdLoadLimit(int value) =>
+      _setting.put(SettingBoxKey.rcmdLoadLimit, value > 0 ? value : 0);
 
   static String get systemProxyHost =>
       _setting.get(SettingBoxKey.systemProxyHost, defaultValue: '');
@@ -345,6 +620,11 @@ abstract final class Pref {
 
   static bool get blockToast =>
       _setting.get(SettingBoxKey.blockToast, defaultValue: true);
+
+  static bool get blockSkipWhenSeekIntoSegment => _setting.get(
+    SettingBoxKey.blockSkipWhenSeekIntoSegment,
+    defaultValue: false,
+  );
 
   static String get blockServer => _setting.get(
     SettingBoxKey.blockServer,
@@ -388,6 +668,9 @@ abstract final class Pref {
 
   static bool get showViewPoints =>
       _setting.get(SettingBoxKey.showViewPoints, defaultValue: true);
+
+  static bool get showViewPointsOverlay =>
+      _setting.get(SettingBoxKey.showViewPointsOverlay, defaultValue: true);
 
   static bool get showRelatedVideo =>
       _setting.get(SettingBoxKey.showRelatedVideo, defaultValue: true);
@@ -449,6 +732,33 @@ abstract final class Pref {
   static int get subtitleFontWeight =>
       _setting.get(SettingBoxKey.subtitleFontWeight, defaultValue: 5);
 
+  // 副字幕默认小一号(80%/全屏120%),其余默认同主字幕
+  static double get subtitleSecondaryFontScale =>
+      _setting.get(SettingBoxKey.subtitleSecondaryFontScale, defaultValue: 0.8);
+
+  static double get subtitleSecondaryFontScaleFS => _setting.get(
+    SettingBoxKey.subtitleSecondaryFontScaleFS,
+    defaultValue: 1.1,
+  );
+
+  static double get subtitleSecondaryBgOpacity => _setting.get(
+    SettingBoxKey.subtitleSecondaryBgOpacity,
+    defaultValue: 0.67,
+  );
+
+  static double get subtitleSecondaryStrokeWidth => _setting.get(
+    SettingBoxKey.subtitleSecondaryStrokeWidth,
+    defaultValue: 2.0,
+  );
+
+  static int get subtitleSecondaryFontWeight =>
+      _setting.get(SettingBoxKey.subtitleSecondaryFontWeight, defaultValue: 5);
+
+  static double get subtitleSecondarySpacing => _setting.get(
+    SettingBoxKey.subtitleSecondarySpacing,
+    defaultValue: 4.0,
+  );
+
   static bool get badCertificateCallback =>
       _setting.get(SettingBoxKey.badCertificateCallback, defaultValue: false);
 
@@ -460,6 +770,12 @@ abstract final class Pref {
 
   static bool get autoUpdate =>
       _setting.get(SettingBoxKey.autoUpdate, defaultValue: true);
+
+  static bool get preReleaseUpdate =>
+      _setting.get(SettingBoxKey.preReleaseUpdate, defaultValue: false);
+
+  static String get skipVersion =>
+      _setting.get(SettingBoxKey.skipVersion, defaultValue: '');
 
   static bool get horizontalPreview =>
       _setting.get(SettingBoxKey.horizontalPreview, defaultValue: false);
@@ -476,8 +792,55 @@ abstract final class Pref {
   static bool get mergeDanmaku =>
       _setting.get(SettingBoxKey.mergeDanmaku, defaultValue: false);
 
+  static int get mergeDanmakuWindowSeconds =>
+      _setting.get(SettingBoxKey.mergeDanmakuWindowSeconds, defaultValue: 20);
+
+  static int get mergeDanmakuMaxDistance =>
+      _setting.get(SettingBoxKey.mergeDanmakuMaxDistance, defaultValue: 5);
+
+  static int get mergeDanmakuMaxCosine =>
+      _setting.get(SettingBoxKey.mergeDanmakuMaxCosine, defaultValue: 45);
+
+  static int get mergeDanmakuRepresentativePercent => _setting.get(
+    SettingBoxKey.mergeDanmakuRepresentativePercent,
+    defaultValue: 20,
+  );
+
+  static bool get mergeDanmakuUsePinyin =>
+      _setting.get(SettingBoxKey.mergeDanmakuUsePinyin, defaultValue: true);
+
+  static bool get mergeDanmakuCrossMode =>
+      _setting.get(SettingBoxKey.mergeDanmakuCrossMode, defaultValue: false);
+
+  static bool get mergeDanmakuSkipSubtitle =>
+      _setting.get(SettingBoxKey.mergeDanmakuSkipSubtitle, defaultValue: true);
+
+  static bool get mergeDanmakuSkipAdvanced =>
+      _setting.get(SettingBoxKey.mergeDanmakuSkipAdvanced, defaultValue: true);
+
+  static bool get mergeDanmakuSkipBottom =>
+      _setting.get(SettingBoxKey.mergeDanmakuSkipBottom, defaultValue: false);
+
+  static int get mergeDanmakuMarkPosition =>
+      _setting.get(SettingBoxKey.mergeDanmakuMarkPosition, defaultValue: 2);
+
+  static int get mergeDanmakuMarkThreshold =>
+      _setting.get(SettingBoxKey.mergeDanmakuMarkThreshold, defaultValue: 1);
+
+  static bool get danmakuEnlarge =>
+      _setting.get(SettingBoxKey.danmakuEnlarge, defaultValue: true);
+
+  static int get danmakuEnlargeThreshold =>
+      _setting.get(SettingBoxKey.danmakuEnlargeThreshold, defaultValue: 7);
+
+  static int get danmakuEnlargeLogBase =>
+      _setting.get(SettingBoxKey.danmakuEnlargeLogBase, defaultValue: 7);
+
   static bool get showHotRcmd =>
       _setting.get(SettingBoxKey.showHotRcmd, defaultValue: false);
+
+  static bool get mixWithOthers =>
+      _setting.get(SettingBoxKey.mixWithOthers, defaultValue: false);
 
   static String get audioNormalization =>
       _setting.get(SettingBoxKey.audioNormalization, defaultValue: '0');
@@ -509,11 +872,27 @@ abstract final class Pref {
   static bool get showMedal =>
       _setting.get(SettingBoxKey.showMedal, defaultValue: true);
 
+  static bool get showCacheBtn =>
+      _setting.get(SettingBoxKey.showCacheBtn, defaultValue: true);
+
+  static bool get showRcmdReason =>
+      _setting.get(SettingBoxKey.showRcmdReason, defaultValue: true);
+
   static bool get enableLivePhoto =>
       _setting.get(SettingBoxKey.enableLivePhoto, defaultValue: true);
 
   static bool get showSeekPreview =>
       _setting.get(SettingBoxKey.showSeekPreview, defaultValue: true);
+
+  static DmChartSource get dmChartSource {
+    final index = _setting.get(SettingBoxKey.dmChartSource);
+    if (index is int) {
+      return DmChartSource.values.elementAtOrNull(index) ??
+          DmChartSource.disabled;
+    }
+    // Backward compatibility with the old boolean switch.
+    return showDmChart ? DmChartSource.officialFirst : DmChartSource.disabled;
+  }
 
   static bool get showDmChart =>
       _setting.get(SettingBoxKey.showDmChart, defaultValue: false);
@@ -537,8 +916,35 @@ abstract final class Pref {
   static bool get antiGoodsDyn =>
       _setting.get(SettingBoxKey.antiGoodsDyn, defaultValue: false);
 
+  static bool get removeBlockedDyn =>
+      _setting.get(SettingBoxKey.removeBlockedDyn, defaultValue: false);
+
+  static bool get removeOnlyFansVideoDyn =>
+      _setting.get(SettingBoxKey.removeOnlyFansVideoDyn, defaultValue: false);
+
+  static bool get removeDynVideoDyn =>
+      _setting.get(SettingBoxKey.removeDynVideoDyn, defaultValue: false);
+
   static bool get antiGoodsReply =>
       _setting.get(SettingBoxKey.antiGoodsReply, defaultValue: false);
+
+  static int get replyMinLevel =>
+      _setting.get(SettingBoxKey.replyMinLevel, defaultValue: 0);
+
+  static set replyMinLevel(int v) =>
+      _setting.put(SettingBoxKey.replyMinLevel, v);
+
+  static bool get keepUpOwnerReply =>
+      _setting.get(SettingBoxKey.keepUpOwnerReply, defaultValue: true);
+
+  static bool get keepUpTopReply =>
+      _setting.get(SettingBoxKey.keepUpTopReply, defaultValue: true);
+
+  static bool get keepUpLikeReply =>
+      _setting.get(SettingBoxKey.keepUpLikeReply, defaultValue: false);
+
+  static bool get keepUpReplyReply =>
+      _setting.get(SettingBoxKey.keepUpReplyReply, defaultValue: false);
 
   static bool get expandDynLivePanel =>
       _setting.get(SettingBoxKey.expandDynLivePanel, defaultValue: false);
@@ -551,8 +957,36 @@ abstract final class Pref {
   static bool get showFSActionItem =>
       _setting.get(SettingBoxKey.showFSActionItem, defaultValue: true);
 
+  static bool get hasFullscreenLayout =>
+      _setting.containsKey(SettingBoxKey.fullscreenLayout);
+
+  static FullscreenLayout get fullscreenLayout {
+    final legacy = FullscreenLayout.legacy(
+      isMobile: PlatformUtils.isMobile,
+      showActions: showFSActionItem,
+      showLock: showFsLockBtn,
+      showScreenshot: showFsScreenshotBtn,
+      lockOnRight: showFsLockBtnRight,
+      showBattery: showBatteryLevel,
+      showOnline: enableOnlineTotal,
+      showDmCount: enableDmCount,
+    );
+    return FullscreenLayout.fromJson(
+      _setting.get(SettingBoxKey.fullscreenLayout),
+      fallback: hasFullscreenLayout
+          ? FullscreenLayout.defaults(isMobile: PlatformUtils.isMobile)
+          : legacy,
+    );
+  }
+
+  static Future<void> saveFullscreenLayout(FullscreenLayout layout) =>
+      _setting.put(SettingBoxKey.fullscreenLayout, layout.toJson());
+
   static bool get enableShrinkVideoSize =>
       _setting.get(SettingBoxKey.enableShrinkVideoSize, defaultValue: true);
+
+  static bool get enablePinchRotate =>
+      _setting.get(SettingBoxKey.enablePinchRotate, defaultValue: true);
 
   static bool get showDynActionBar =>
       _setting.get(SettingBoxKey.showDynActionBar, defaultValue: true);
@@ -608,6 +1042,50 @@ abstract final class Pref {
     return .values[val];
   }
 
+  static String? get customFontPath =>
+      _setting.get(SettingBoxKey.customFontPath);
+
+  static String? get customFontFamily {
+    final value = _setting.get(
+      SettingBoxKey.customFontFamily,
+      defaultValue: '',
+    );
+    return value is String && value.isNotEmpty ? value : null;
+  }
+
+  static String? get customFontName {
+    final value = _setting.get(SettingBoxKey.customFontName, defaultValue: '');
+    return value is String && value.isNotEmpty ? value : null;
+  }
+
+  static DanmakuFontSyncMode get danmakuFontSyncMode =>
+      DanmakuFontSyncMode.values[_setting.get(
+        SettingBoxKey.danmakuFontSyncMode,
+        defaultValue: DanmakuFontSyncMode.global.index,
+      )];
+
+  static bool get enableCustomDanmakuFont =>
+      _setting.get(SettingBoxKey.enableCustomDanmakuFont, defaultValue: false);
+
+  static String? get customDanmakuFontPath =>
+      _setting.get(SettingBoxKey.customDanmakuFontPath);
+
+  static String? get customDanmakuFontFamily {
+    final value = _setting.get(
+      SettingBoxKey.customDanmakuFontFamily,
+      defaultValue: '',
+    );
+    return value is String && value.isNotEmpty ? value : null;
+  }
+
+  static String? get customDanmakuFontName {
+    final value = _setting.get(
+      SettingBoxKey.customDanmakuFontName,
+      defaultValue: '',
+    );
+    return value is String && value.isNotEmpty ? value : null;
+  }
+
   static bool get enableDragSubtitle =>
       _setting.get(SettingBoxKey.enableDragSubtitle, defaultValue: false);
 
@@ -651,6 +1129,65 @@ abstract final class Pref {
   static String get banWordForDyn =>
       _setting.get(SettingBoxKey.banWordForDyn, defaultValue: '');
 
+  /// 解析关键词存储串，返回可追加的独立列表。
+  /// 支持旧格式（`|` 分隔）与新格式（`\n` 分隔）。
+  static List<String> parseBanWordItems(String stored) {
+    if (stored.isEmpty) return [];
+    // 不含换行但含 `|`：可能是旧格式的多关键词，也可能是用户手写的一条正则
+    if (!stored.contains('\n') && stored.contains('|')) {
+      final parts = stored
+          .split('|')
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
+      if (parts.length > 1) {
+        final hasComplexRegex = parts.any(
+          (p) =>
+              p.contains('(') ||
+              p.contains('[') ||
+              p.contains('{') ||
+              p.contains('\\') ||
+              p.contains('^') ||
+              p.contains('\$'),
+        );
+        // 含正则语法时整串视作一条正则，不拆
+        if (hasComplexRegex) return [stored];
+      } else {
+        return [stored];
+      }
+      return parts;
+    }
+    return stored
+        .split('\n')
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+  }
+
+  /// 逐项编译关键词为独立正则，命中任一即过滤。
+  /// 单项非法时只跳过该项，不影响同列表其他项。
+  static List<RegExp> compileBanWord(String stored) {
+    final rules = <RegExp>[];
+    for (final item in parseBanWordItems(stored)) {
+      try {
+        rules.add(RegExp(item, caseSensitive: false));
+      } on FormatException catch (e) {
+        debugPrint('Invalid ban word pattern ignored: $item ($e)');
+      }
+    }
+    return rules;
+  }
+
+  /// 单项是否可以编译为正则，与 [compileBanWord] 使用同一套选项。
+  static bool isBanWordPatternValid(String pattern) {
+    try {
+      RegExp(pattern, caseSensitive: false);
+      return true;
+    } on FormatException {
+      return false;
+    }
+  }
+
   static bool get enableLog =>
       _setting.get(SettingBoxKey.enableLog, defaultValue: true);
 
@@ -674,6 +1211,21 @@ abstract final class Pref {
     defaultValue: true,
   );
 
+  static bool get applyFilterToHotVideos => _setting.get(
+    SettingBoxKey.applyFilterToHotVideos,
+    defaultValue: false,
+  );
+
+  static bool get applyFilterToRankVideos => _setting.get(
+    SettingBoxKey.applyFilterToRankVideos,
+    defaultValue: false,
+  );
+
+  static bool get applyFilterToSearch => _setting.get(
+    SettingBoxKey.applyFilterToSearch,
+    defaultValue: false,
+  );
+
   static bool get enableBackgroundPlay =>
       _setting.get(SettingBoxKey.enableBackgroundPlay, defaultValue: true);
 
@@ -688,6 +1240,9 @@ abstract final class Pref {
 
   static bool get autoPlayEnable =>
       _setting.get(SettingBoxKey.autoPlayEnable, defaultValue: false);
+
+  static bool get autoPlayWifiOnly =>
+      _setting.get(SettingBoxKey.autoPlayWifiOnly, defaultValue: false);
 
   static bool get pipNoDanmaku =>
       _setting.get(SettingBoxKey.pipNoDanmaku, defaultValue: false);
@@ -728,6 +1283,12 @@ abstract final class Pref {
   static bool get useSideBar =>
       _setting.get(SettingBoxKey.useSideBar, defaultValue: false);
 
+  static bool get autoSideBar =>
+      _setting.get(SettingBoxKey.autoSideBar, defaultValue: false);
+
+  static double get sideBarThreshold =>
+      (_setting.get(SettingBoxKey.sideBarThreshold, defaultValue: 600.0) as num)
+          .toDouble();
   static bool get hideSideBarLabel =>
       _setting.get(SettingBoxKey.hideSideBarLabel, defaultValue: false);
 
@@ -736,11 +1297,19 @@ abstract final class Pref {
     defaultValue: false,
   );
 
+  static bool get dynamicsShowSelfUp => _setting.get(
+    SettingBoxKey.dynamicsShowSelfUp,
+    defaultValue: true,
+  );
+
   static bool get enableShowDanmaku =>
       _setting.get(SettingBoxKey.enableShowDanmaku, defaultValue: true);
 
   static bool get enableShowLiveDanmaku =>
       _setting.get(SettingBoxKey.enableShowLiveDanmaku, defaultValue: true);
+
+  static bool get enableDanmakuMask =>
+      _setting.get(SettingBoxKey.enableDanmakuMask, defaultValue: false);
 
   static bool get enableQuickFav =>
       _setting.get(SettingBoxKey.enableQuickFav, defaultValue: false);
@@ -782,6 +1351,9 @@ abstract final class Pref {
   static bool get enableMYBar =>
       _setting.get(SettingBoxKey.enableMYBar, defaultValue: true);
 
+  static bool get enableGradientBg =>
+      _setting.get(SettingBoxKey.enableGradientBg, defaultValue: false);
+
   static Transition get pageTransition =>
       Transition.values[_setting.get(
         SettingBoxKey.pageTransition,
@@ -797,6 +1369,12 @@ abstract final class Pref {
   static bool get autoPiP =>
       _setting.get(SettingBoxKey.autoPiP, defaultValue: false);
 
+  static bool get enableInAppPip =>
+      _setting.get(SettingBoxKey.enableInAppPip, defaultValue: true);
+
+  static bool get enableInAppPipToSystemPip =>
+      _setting.get(SettingBoxKey.enableInAppPipToSystemPip, defaultValue: true);
+
   static bool get enableSponsorBlock =>
       _setting.get(SettingBoxKey.enableSponsorBlock, defaultValue: false);
 
@@ -809,6 +1387,12 @@ abstract final class Pref {
 
   static int get danmakuWeight =>
       _setting.get(SettingBoxKey.danmakuWeight, defaultValue: 0);
+
+  static bool get danmakuFilterEnabled =>
+      _setting.get(SettingBoxKey.danmakuFilterEnabled, defaultValue: true);
+
+  static Future<void> saveDanmakuFilterEnabled(bool value) =>
+      _setting.put(SettingBoxKey.danmakuFilterEnabled, value);
 
   static double get danmakuShowArea =>
       _setting.get(SettingBoxKey.danmakuShowArea, defaultValue: 0.5);
@@ -839,6 +1423,11 @@ abstract final class Pref {
 
   static bool get enableLongShowControl =>
       _setting.get(SettingBoxKey.enableLongShowControl, defaultValue: false);
+
+  static bool get showControlsOnManualEpisodeChange => _setting.get(
+    SettingBoxKey.showControlsOnManualEpisodeChange,
+    defaultValue: false,
+  );
 
   static double get bufferSize =>
       _setting.get(SettingBoxKey.bufferSize, defaultValue: 4.0);
@@ -890,14 +1479,23 @@ abstract final class Pref {
   static bool get enableAi =>
       _setting.get(SettingBoxKey.enableAi, defaultValue: false);
 
+  static bool get enablePredictiveBack =>
+      _setting.get(SettingBoxKey.enablePredictiveBack, defaultValue: true);
+
   static bool get enableOnlineTotal =>
       _setting.get(SettingBoxKey.enableOnlineTotal, defaultValue: false);
+
+  static bool get enableDmCount =>
+      _setting.get(SettingBoxKey.enableDmCount, defaultValue: false);
 
   static bool get autoEnterFullScreen =>
       _setting.get(SettingBoxKey.enableAutoEnter, defaultValue: false);
 
   static bool get enableAutoLongPressSpeed =>
       _setting.get(SettingBoxKey.enableAutoLongPressSpeed, defaultValue: false);
+
+  static bool get enableLongPressSpeedLock =>
+      _setting.get(SettingBoxKey.enableLongPressSpeedLock, defaultValue: true);
 
   static double get playSpeedDefault =>
       _video.get(VideoBoxKey.playSpeedDefault, defaultValue: 1.0);
@@ -907,6 +1505,12 @@ abstract final class Pref {
 
   static bool get defaultShowComment =>
       _setting.get(SettingBoxKey.defaultShowComment, defaultValue: false);
+
+  static bool get swapReplyLikeDislike =>
+      _setting.get(SettingBoxKey.swapReplyLikeDislike, defaultValue: false);
+
+  static bool get remarkReplaceName =>
+      _setting.get(SettingBoxKey.remarkReplaceName, defaultValue: false);
 
   static bool get enableTrending =>
       _setting.get(SettingBoxKey.enableHotKey, defaultValue: true);
@@ -932,6 +1536,11 @@ abstract final class Pref {
   static bool get continuePlayInBackground =>
       _setting.get(SettingBoxKey.continuePlayInBackground, defaultValue: false);
 
+  static bool get autoAudioOnlyInBackground => _setting.get(
+    SettingBoxKey.autoAudioOnlyInBackground,
+    defaultValue: false,
+  );
+
   static bool get directExitOnBack =>
       _setting.get(SettingBoxKey.directExitOnBack, defaultValue: false);
 
@@ -956,6 +1565,12 @@ abstract final class Pref {
 
   static bool get showFsLockBtn =>
       _setting.get(SettingBoxKey.showFsLockBtn, defaultValue: true);
+
+  static bool get showFsLockBtnRight =>
+      _setting.get(SettingBoxKey.showFsLockBtnRight, defaultValue: false);
+
+  static bool get lockFsRotation =>
+      _setting.get(SettingBoxKey.lockFsRotation, defaultValue: false);
 
   static bool get silentDownImg =>
       _setting.get(SettingBoxKey.silentDownImg, defaultValue: false);
@@ -983,6 +1598,12 @@ abstract final class Pref {
       SuperChatType.values[_setting.get(
         SettingBoxKey.superChatType,
         defaultValue: SuperChatType.valid.index,
+      )];
+
+  static SuperChatTimeType get superChatTimeType =>
+      SuperChatTimeType.values[_setting.get(
+        SettingBoxKey.superChatTimeType,
+        defaultValue: SuperChatTimeType.whenPersist.index,
       )];
 
   static double get fullScreenSCWidth => _setting.get(
@@ -1046,6 +1667,18 @@ abstract final class Pref {
   static bool get setSystemBrightness =>
       _setting.get(SettingBoxKey.setSystemBrightness, defaultValue: false);
 
+  static bool get enableAppVolume =>
+      _setting.get(SettingBoxKey.enableAppVolume, defaultValue: false);
+
+  static double get appVolume =>
+      _setting.get(SettingBoxKey.appVolume, defaultValue: 1.0);
+
+  static set appVolume(double value) =>
+      _setting.put(SettingBoxKey.appVolume, value.toPrecision(3));
+
+  static bool get enableVolumeBoost =>
+      _setting.get(SettingBoxKey.enableVolumeBoost, defaultValue: false);
+
   static String? get downloadPath => _setting.get(SettingBoxKey.downloadPath);
 
   static String? get imageSavePath => _setting.get(SettingBoxKey.imageSavePath);
@@ -1080,8 +1713,78 @@ abstract final class Pref {
   static bool get floatingNavBar =>
       _setting.get(SettingBoxKey.floatingNavBar, defaultValue: false);
 
+  static bool get enableCurrentPageRefresh => _setting.get(
+    SettingBoxKey.enableCurrentPageRefresh,
+    defaultValue: false,
+  );
+
   static bool get removeSafeArea =>
       _setting.get(SettingBoxKey.removeSafeArea, defaultValue: false);
+
+  // AI 视频分析设置
+  static bool get enableAiChat =>
+      _setting.get(SettingBoxKey.enableAiChat, defaultValue: false);
+
+  static set enableAiChat(bool value) =>
+      _setting.put(SettingBoxKey.enableAiChat, value);
+  static String get aiApiUrl =>
+      _setting.get(SettingBoxKey.aiApiUrl, defaultValue: '');
+
+  static set aiApiUrl(String value) =>
+      _setting.put(SettingBoxKey.aiApiUrl, value);
+
+  static String get aiApiKey =>
+      _setting.get(SettingBoxKey.aiApiKey, defaultValue: '');
+
+  static set aiApiKey(String value) =>
+      _setting.put(SettingBoxKey.aiApiKey, value);
+
+  static String get aiModel =>
+      _setting.get(SettingBoxKey.aiModel, defaultValue: '');
+
+  static set aiModel(String value) =>
+      _setting.put(SettingBoxKey.aiModel, value);
+
+  static List<String> get aiModelListCache {
+    final raw = _setting.get(SettingBoxKey.aiModelListCache, defaultValue: '');
+    if (raw.isEmpty) return [];
+    try {
+      return (jsonDecode(raw) as List).cast<String>();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  static set aiModelListCache(List<String> value) =>
+      _setting.put(SettingBoxKey.aiModelListCache, jsonEncode(value));
+
+  static int get aiModelListCacheTime =>
+      _setting.get(SettingBoxKey.aiModelListCacheTime, defaultValue: 0);
+
+  static set aiModelListCacheTime(int value) =>
+      _setting.put(SettingBoxKey.aiModelListCacheTime, value);
+
+  static String get aiPromptTemplates =>
+      _setting.get(SettingBoxKey.aiPromptTemplates, defaultValue: '');
+
+  static set aiPromptTemplates(String value) =>
+      _setting.put(SettingBoxKey.aiPromptTemplates, value);
+
+  static bool get aiAutoScroll =>
+      _setting.get(SettingBoxKey.aiAutoScroll, defaultValue: true);
+
+  static set aiAutoScroll(bool value) =>
+      _setting.put(SettingBoxKey.aiAutoScroll, value);
+
+  /// 思考强度（reasoning_effort）：未干预服务商默认行为时为 'default'。
+  static String get aiReasoningEffort {
+    final value =
+        _setting.get(SettingBoxKey.aiReasoningEffort, defaultValue: 'default');
+    return value == 'auto' ? 'default' : value;
+  }
+
+  static set aiReasoningEffort(String value) =>
+      _setting.put(SettingBoxKey.aiReasoningEffort, value);
 
   static int get angleDegrees =>
       _setting.get(SettingBoxKey.angleDegrees, defaultValue: 30);
@@ -1092,19 +1795,90 @@ abstract final class Pref {
   static double get maxVolume => // desktop
       _setting.get(SettingBoxKey.maxVolume, defaultValue: 2.0);
 
+  static int _videoPictureParameter(String key) {
+    final value = _setting.get(key, defaultValue: 0);
+    final number = value is num ? value.round() : int.tryParse('$value') ?? 0;
+    return number.clamp(-100, 100).toInt();
+  }
+
+  static int get videoBrightness =>
+      _videoPictureParameter(SettingBoxKey.videoBrightness);
+
+  static int get videoContrast =>
+      _videoPictureParameter(SettingBoxKey.videoContrast);
+
+  static int get videoSaturation =>
+      _videoPictureParameter(SettingBoxKey.videoSaturation);
+
+  static int get videoGamma => _videoPictureParameter(SettingBoxKey.videoGamma);
+
+  static int get videoHue => _videoPictureParameter(SettingBoxKey.videoHue);
+
+  static int get audioDelayMs {
+    final value = _setting.get(SettingBoxKey.audioDelayMs, defaultValue: 0);
+    final number = value is num ? value.round() : int.tryParse('$value') ?? 0;
+    return number.clamp(-1000, 1000).toInt();
+  }
+
   static List? get liveStream => _setting.get(SettingBoxKey.liveStream);
+
+  static String? get appFont => _setting.get(SettingBoxKey.appFont);
 
   static bool get enableDocProvider =>
       _setting.get(SettingBoxKey.enableDocProvider, defaultValue: false);
 
+  static Map<String, String> get customAppFont => Map<String, String>.from(
+    _setting.get(
+      SettingBoxKey.customAppFont,
+      defaultValue: const <String, String>{},
+    ),
+  );
+
+  /// 已导入字体的显示名：字体族名 → 从字体文件解析出的名字
+  static Map<String, String> get customAppFontNames => Map<String, String>.from(
+    _setting.get(
+      SettingBoxKey.customAppFontNames,
+      defaultValue: const <String, String>{},
+    ),
+  );
+
   static bool get enableEmoteTooltip =>
       _setting.get(SettingBoxKey.enableEmoteTooltip, defaultValue: false);
 
-  static Set<MineTabType> get mineTabs =>
-      (_setting.get(SettingBoxKey.mineTabs) as List?)
-          ?.map<MineTabType>((index) => .values[index])
-          .toSet() ??
-      MineTabType.kDefault;
+  static Set<MineTabType> get mineTabs {
+    final cache = _setting.get(SettingBoxKey.mineTabs) as List?;
+    if (cache != null && cache.isNotEmpty) {
+      return cache
+          .whereType<int>()
+          .where((i) => i >= 0 && i < MineTabType.values.length)
+          .map((i) => MineTabType.values[i])
+          .toSet();
+    }
+    // 旧版「我的页卡片编辑」键 mineCardSort 存的是 MineCardType 索引：
+    // history=0, fav=1, toView=2 → history / favorite / later
+    final legacy = _setting.get(SettingBoxKey.mineCardSort) as List?;
+    if (legacy != null && legacy.isNotEmpty) {
+      const legacyMap = <int, MineTabType>{
+        0: MineTabType.history,
+        1: MineTabType.favorite,
+        2: MineTabType.later,
+      };
+      final tabs = legacy
+          .whereType<int>()
+          .map((i) => legacyMap[i])
+          .whereType<MineTabType>()
+          .toSet();
+      if (tabs.isNotEmpty) {
+        _setting.put(
+          SettingBoxKey.mineTabs,
+          tabs.map((e) => e.index).toList(),
+        );
+        _setting.delete(SettingBoxKey.mineCardSort);
+        return tabs;
+      }
+    }
+    return MineTabType.kDefault;
+  }
 
   static bool get blockAtOnlyReply =>
       _setting.get(SettingBoxKey.blockAtOnlyReply, defaultValue: false);

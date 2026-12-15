@@ -14,6 +14,7 @@ import 'package:PiliPlus/http/fav.dart';
 import 'package:PiliPlus/http/loading_state.dart';
 import 'package:PiliPlus/http/video.dart';
 import 'package:PiliPlus/models/common/episode_panel_type.dart';
+import 'package:PiliPlus/models/common/list_order.dart';
 import 'package:PiliPlus/models/common/pgc_episode_type.dart';
 import 'package:PiliPlus/models_new/pgc/pgc_info_model/episode.dart' as pgc;
 import 'package:PiliPlus/models_new/pgc/pgc_info_model/result.dart';
@@ -59,10 +60,10 @@ class EpisodePanel extends CommonSlidePage {
   final CommonIntroController introController;
 
   @override
-  State<EpisodePanel> createState() => _EpisodePanelState();
+  State<EpisodePanel> createState() => EpisodePanelState();
 }
 
-class _EpisodePanelState extends State<EpisodePanel>
+class EpisodePanelState extends State<EpisodePanel>
     with TickerProviderStateMixin, CommonSlideMixin {
   ColorScheme get colorScheme => theme.colorScheme;
   late final _type = widget.type;
@@ -121,6 +122,14 @@ class _EpisodePanelState extends State<EpisodePanel>
   late List<ugc.BaseEpisodeItem> _episodes;
 
   final _scrollController = ScrollController();
+  ScrollController get activeScrollController => _scrollController;
+  ScrollPosition? get activeScrollPosition {
+    if (!_scrollController.hasClients) return null;
+    if (!_hasSections) return _scrollController.position;
+    final index = _posList[_tabController!.index];
+    if (index == null || index >= _scrollController.positions.length) return null;
+    return _scrollController.positions.elementAt(index);
+  }
   late final List<int?> _posList;
 
   int _posIndex(int tabIndex) {
@@ -485,11 +494,12 @@ class _EpisodePanelState extends State<EpisodePanel>
     }
 
     if (_isUgc) {
-      _ugcController.onChangeEpisode(episode);
+      _ugcController.onChangeEpisode(episode, manual: true);
     } else {
       _pgcController.onChangeEpisode(
         episode,
         episodeType: _isSidePanel ? .episode : _episodeType,
+        manual: true,
       );
     }
   }
@@ -733,17 +743,19 @@ class _EpisodePanelState extends State<EpisodePanel>
   Widget get _buildDataReverseBtn => Obx(() {
     final tabIndex = _rxTabIndex.value;
     if (tabIndex != _tabIndex()) return const SizedBox.shrink();
-    final isReversed = switch (_type) {
-      .part => _videoDetail.isPageReversed,
-      .season => _sections[tabIndex].isReversed,
+    final order = switch (_type) {
+      .part => _videoDetail.listOrder,
+      .season => _sections[tabIndex].listOrder,
       .pgc => throw UnimplementedError(),
     };
     return iconButton(
       iconSize: 22,
-      tooltip: isReversed ? '正序播放' : '倒序播放',
-      icon: isReversed
-          ? const Icon(MdiIcons.sortDescending)
-          : const Icon(MdiIcons.sortAscending),
+      tooltip: order.label,
+      icon: switch (order) {
+        ListOrder.desc => const Icon(MdiIcons.sortDescending),
+        ListOrder.shuffle => const Icon(Icons.shuffle),
+        _ => const Icon(MdiIcons.sortAscending),
+      },
       onPressed: () => {_popIfNeeded(), widget.onReverse!()},
     );
   });

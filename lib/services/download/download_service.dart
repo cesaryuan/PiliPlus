@@ -11,8 +11,10 @@ import 'package:PiliPlus/http/video.dart';
 import 'package:PiliPlus/models/common/video/base_quality.dart';
 import 'package:PiliPlus/models_new/download/bili_download_entry_info.dart';
 import 'package:PiliPlus/models_new/download/bili_download_media_file_info.dart';
+import 'package:PiliPlus/models_new/download/playback_meta.dart';
 import 'package:PiliPlus/models_new/pgc/pgc_info_model/episode.dart' as pgc;
 import 'package:PiliPlus/models_new/pgc/pgc_info_model/result.dart';
+import 'package:PiliPlus/models_new/sponsor_block/segment_item.dart';
 import 'package:PiliPlus/models_new/video/video_detail/data.dart';
 import 'package:PiliPlus/models_new/video/video_detail/episode.dart' as ugc;
 import 'package:PiliPlus/models_new/video/video_detail/page.dart';
@@ -30,7 +32,7 @@ import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:PiliPlus/utils/subtitle_utils.dart';
 import 'package:flutter/foundation.dart'
-    show kDebugMode, debugPrint, VoidCallback;
+    show kDebugMode, debugPrint, VoidCallback, ValueChanged;
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 import 'package:path/path.dart' as path;
@@ -43,7 +45,15 @@ class DownloadService extends GetxService {
   static const _indexFile = 'index.json';
   static const _maxDanmakuConcurrency = 4;
 
+  /// 早期版本把 UGC 合集归属写进 `auto_folder_source_key` 时用的前缀。
+  static const _ugcSeasonKeyPrefix = 'ugc-season:';
+
   final _downloadLock = Lock();
+  final _entryWriteLock = Lock();
+
+  /// 弹幕下载锁：批量更新时外层 Future.wait 会并发调用多次 downloadDanmaku，
+  /// 此锁确保同一时间只有一个视频在下载弹幕，避免总并发超过 _maxDanmakuConcurrency。
+  final _danmakuLock = Lock();
 
   final flagNotifier = SetNotifier();
   final waitDownloadQueue = RxList<BiliDownloadEntryInfo>();
@@ -109,13 +119,13 @@ class DownloadService extends GetxService {
         if (entryFile.existsSync()) {
           try {
             final entryJson = await entryFile.readAsString();
-            final entry =
-                BiliDownloadEntryInfo.fromJson(
-                    jsonDecode(entryJson),
-                    entryDirPath,
-                  )
-                  ..pageDirPath = pageDir.path
-                  ..entryDirPath = entryDirPath;
+            final json = jsonDecode(entryJson) as Map<String, dynamic>;
+            if (_migrateAutoFolder(json)) {
+              await entryFile.writeAsString(jsonEncode(json));
+            }
+            final entry = BiliDownloadEntryInfo.fromJson(json, entryDirPath)
+              ..pageDirPath = pageDir.path
+              ..entryDirPath = entryDir.path;
             if (entry.isCompleted) {
               result.add(entry);
             } else {
@@ -129,6 +139,45 @@ class DownloadService extends GetxService {
     }
 
     return result;
+  }
+
+  /// 一次性迁移：早期版本把 UGC 合集归属写成 `auto_folder_*`，这里换算成条目
+  /// 自带的 `season_info`，换算后按 season_info 分组，并删掉旧字段。已有
+  /// `season_info` 的条目直接跳过，因此重复执行无副作用。
+  ///
+  /// 换算不出封面与 UP 主时用条目自身的值兜底；PGC 与分P 的归属由 `pageId` /
+  /// `sortKey` 两个 getter 提供，不经过这里。
+  static bool _migrateAutoFolder(Map<String, dynamic> json) {
+    if (json['season_info'] != null) {
+      return false;
+    }
+    final sourceKey = json['auto_folder_source_key'];
+    final title = json['auto_folder_title'];
+    if (sourceKey is! String ||
+        !sourceKey.startsWith(_ugcSeasonKeyPrefix) ||
+        title is! String ||
+        title.isEmpty) {
+      return false;
+    }
+    final seasonId = int.tryParse(
+      sourceKey.substring(_ugcSeasonKeyPrefix.length),
+    );
+    if (seasonId == null) {
+      return false;
+    }
+    json['season_info'] = SeasonInfo(
+      index: json['auto_folder_index'] as int? ?? 0,
+      id: seasonId,
+      title: title,
+      cover: json['cover'] as String? ?? '',
+      mid: json['owner_id'] as int? ?? 0,
+      uname: json['owner_name'] as String? ?? '',
+    ).toJson();
+    json
+      ..remove('auto_folder_title')
+      ..remove('auto_folder_source_key')
+      ..remove('auto_folder_index');
+    return true;
   }
 
   void downloadVideo({
@@ -334,7 +383,10 @@ class DownloadService extends GetxService {
     bool isUpdate = false,
   }) async {
     final cid = entry.pageData?.cid ?? entry.source?.cid;
-    if (cid == null) return false;
+    if (cid == null) {
+      return false;
+    }
+    return _danmakuLock.synchronized<bool>(() async {
     final danmakuFile = File(
       path.join(entry.entryDirPath, PathUtils.danmakuName),
     );
@@ -375,6 +427,7 @@ class DownloadService extends GetxService {
       }
     }
     return true;
+    });
   }
 
   Future<bool> _downloadCover({
@@ -399,6 +452,90 @@ class DownloadService extends GetxService {
     }
   }
 
+  Future<DownloadPlaybackSkipSegments?> _querySponsorBlockSegments({
+    required BiliDownloadEntryInfo entry,
+    required int fetchedAt,
+  }) async {
+    try {
+      final res = await SponsorBlock.getSkipSegments(
+        bvid: entry.bvid,
+        cid: entry.cid,
+      );
+      switch (res) {
+        case Success(:final response) when response.isNotEmpty:
+          return DownloadPlaybackSkipSegments(
+            fetchedAt: fetchedAt,
+            items: response
+                .map(DownloadPlaybackSkipSegment.fromSegmentItemModel)
+                .toList(),
+          );
+        case Error(:final code) when code != 404:
+          if (kDebugMode) {
+            debugPrint('download sponsorblock failed: $res');
+          }
+        default:
+      }
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('download sponsorblock exception: $e');
+      }
+    }
+    return null;
+  }
+
+  Future<void> _writePlaybackMeta({
+    required BiliDownloadEntryInfo entry,
+    List<SegmentItemModel>? clipInfoList,
+  }) async {
+    try {
+      final playbackMetaFile = File(
+        path.join(entry.entryDirPath, PathUtils.playbackMetaName),
+      );
+      DownloadPlaybackMeta? previous;
+      if (playbackMetaFile.existsSync()) {
+        try {
+          previous = DownloadPlaybackMeta.fromJson(
+            (jsonDecode(await playbackMetaFile.readAsString()) as Map)
+                .cast<String, dynamic>(),
+          );
+        } catch (e) {
+          if (kDebugMode) debugPrint('read playback meta failed: $e');
+        }
+      }
+      final fetchedAt = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final sponsorBlock = Pref.enableSponsorBlock
+          ? await _querySponsorBlockSegments(entry: entry, fetchedAt: fetchedAt)
+          : null;
+      final meta = DownloadPlaybackMeta(
+        chapters: previous?.chapters,
+        sponsorBlock: sponsorBlock ?? previous?.sponsorBlock,
+        clipInfo: clipInfoList?.isNotEmpty == true
+            ? DownloadPlaybackSkipSegments(
+                fetchedAt: fetchedAt,
+                items: clipInfoList!
+                    .map(DownloadPlaybackSkipSegment.fromSegmentItemModel)
+                    .toList(),
+              )
+            : previous?.clipInfo,
+      );
+      if (meta.isEmpty) {
+        if (playbackMetaFile.existsSync()) {
+          await playbackMetaFile.tryDel();
+        }
+        return;
+      }
+      await playbackMetaFile.writeAsString(jsonEncode(meta.toJson()));
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('write playback meta failed: $e');
+      }
+    }
+  }
+
+  /// 更新离线缓存里的空降/跳过片段（供「更新片段」菜单使用）
+  ///
+  /// 上游把片段存在 entry.segments（entry.json），本 fork 另有一套
+  /// playback_meta.json，两者各自保留：这里只负责刷新 entry.segments。
   Future<bool> updateSegments(BiliDownloadEntryInfo entry) {
     if (entry.pageData != null) {
       return updateUgcSegments(entry);
@@ -464,11 +601,11 @@ class DownloadService extends GetxService {
 
   Future<bool> updatePlayInfo(BiliDownloadEntryInfo entry) async {
     try {
-      final pageData = entry.pageData;
-      if (pageData == null) return true;
       final res = await VideoHttp.playInfo(
         bvid: entry.bvid,
-        cid: pageData.cid,
+        cid: entry.cid,
+        seasonId: entry.seasonId,
+        epId: entry.ep?.episodeId,
       );
       if (res case Success(:final response)) {
         bool needsUpdate = false;
@@ -485,17 +622,31 @@ class DownloadService extends GetxService {
                 ? DmGrpc.dmViewToSubtitle(
                     (await DmGrpc.dmView(
                       entry.avid,
-                      pageData.cid,
+                      entry.cid,
                     )).dataOrNull,
                   )
                 : null);
 
         if (subtitles != null && subtitles.isNotEmpty) {
-          entry.subtitles = subtitles
-              .map((e) => e.toLocal(entry.entryDirPath))
-              .toList();
-          needsUpdate = true;
-          Future.wait(subtitles.map((sub) => _downloadSubtitle(entry, sub)));
+          final results = await Future.wait(
+            subtitles.map((sub) => _downloadSubtitle(entry, sub)),
+          );
+          final available = <Subtitle>[];
+          for (var i = 0; i < subtitles.length; i++) {
+            if (results[i]) {
+              available.add(subtitles[i].toLocal(entry.entryDirPath));
+            }
+          }
+          if (available.isNotEmpty) {
+            final ids = available.map((e) => e.id).toSet();
+            available.addAll(entry.subtitles?.where((e) => !ids.contains(e.id)) ?? []);
+            entry.subtitles = available..sort();
+            needsUpdate = true;
+          }
+          if (results.any((success) => !success)) {
+            if (needsUpdate) await _updateBiliDownloadEntryJson(entry);
+            return false;
+          }
         }
 
         if (needsUpdate) {
@@ -511,18 +662,26 @@ class DownloadService extends GetxService {
     }
   }
 
-  Future<void> _downloadSubtitle(
+  Future<bool> _downloadSubtitle(
     BiliDownloadEntryInfo entry,
     Subtitle sub,
   ) async {
+    File? temporary;
     try {
+      if (sub.id == null || sub.subtitleUrl?.isNotEmpty != true) return false;
       final bytes = await SubtitleUtils.getSubtitle(sub.subtitleUrl!);
-      if (bytes == null) return;
+      if (bytes == null) return false;
       final file = File(sub.toPath(entry.entryDirPath));
-      if (!file.existsSync()) await file.create(recursive: true);
-      file.writeAsBytes(bytes);
+      await file.parent.create(recursive: true);
+      temporary = File('${file.path}.${DateTime.now().microsecondsSinceEpoch}.tmp');
+      await temporary.writeAsBytes(bytes, flush: true);
+      await temporary.rename(file.path);
+      return true;
     } catch (e, s) {
       if (kDebugMode) debugPrint('$e\n\n$s');
+      return false;
+    } finally {
+      if (temporary != null) await temporary.tryDel();
     }
   }
 
@@ -615,16 +774,20 @@ class DownloadService extends GetxService {
 
       _updateCurStatus(DownloadStatus.getPlayUrl);
 
+      // 上游的 DownloadHttp.getVideoUrl 会把 pgc 的 clipInfoList 写进 entry.segments，
+      // 本 fork 改为经 DownloadVideoUrlResult 同时取回（供 playback_meta 使用），
+      // 因此首次拿到片段时需要自己落盘一次 entry.json
       final noSegmentBefore = entry.segments == null;
       final noVolumeBefore = entry.volume == null;
 
       final qaBefore = entry.preferedVideoQuality;
-      final mediaFileInfo = await DownloadHttp.getVideoUrl(
+      final downloadResult = await DownloadHttp.getVideoUrl(
         entry: entry,
         ep: entry.ep,
         source: entry.source,
         pageData: entry.pageData,
       );
+      final mediaFileInfo = downloadResult.mediaFileInfo;
       if (qaBefore != entry.preferedVideoQuality) waitDownloadQueue.refresh();
 
       // pgc segments, volume
@@ -642,12 +805,17 @@ class DownloadService extends GetxService {
       await Future.wait([
         mediaJsonFile.writeAsString(jsonEncode(mediaFileInfo.toJson())),
         _downloadCover(entry: entry),
+        _writePlaybackMeta(
+          entry: entry,
+          clipInfoList: downloadResult.clipInfoList,
+        ),
         if (cachePlayInfo) updatePlayInfo(entry),
       ]);
 
       if (curDownload.value?.cid != entry.cid) {
         return;
       }
+
 
       switch (mediaFileInfo) {
         case Type1 mediaFileInfo:
@@ -696,8 +864,10 @@ class DownloadService extends GetxService {
   }
 
   Future<void> _updateBiliDownloadEntryJson(BiliDownloadEntryInfo entry) {
-    final entryJsonFile = File(path.join(entry.entryDirPath, _entryFile));
-    return entryJsonFile.writeAsString(jsonEncode(entry.toJson()));
+    return _entryWriteLock.synchronized(() async {
+      final entryJsonFile = File(path.join(entry.entryDirPath, _entryFile));
+      await entryJsonFile.writeAsString(jsonEncode(entry.toJson()));
+    });
   }
 
   void _onReceive(int progress, int total) {
@@ -845,6 +1015,101 @@ class DownloadService extends GetxService {
       nextDownload();
     }
   }
+
+  static String get _exportBasePath =>
+      path.join('/storage/emulated/0/Download', 'PiliNara');
+
+  static Future<String> exportEntry(
+    BiliDownloadEntryInfo entry,
+    ValueChanged<double>? onProgress,
+  ) async {
+    final srcDir = Directory(entry.entryDirPath);
+    if (!srcDir.existsSync()) throw '缓存目录不存在';
+
+    final baseDir = Directory(_exportBasePath);
+    if (!baseDir.existsSync()) await baseDir.create(recursive: true);
+
+    final nomedia = File(path.join(_exportBasePath, '.nomedia'));
+    if (!nomedia.existsSync()) await nomedia.create();
+
+    final dirName = _sanitizeDirName(entry.title, entry.avid);
+    final subDirName = path.basename(entry.entryDirPath);
+    final destDir = Directory(path.join(_exportBasePath, dirName, subDirName));
+    final destPath = destDir.path;
+
+    if (destDir.existsSync() && !await _dirHasDifference(srcDir, destDir)) {
+      return destPath;
+    }
+
+    final totalSize = await _dirSize(srcDir);
+    int copiedSize = 0;
+
+    await _copyDir(srcDir, destDir, (fileCopied) {
+      copiedSize += fileCopied;
+      if (totalSize > 0) onProgress?.call(copiedSize / totalSize);
+    });
+
+    return destPath;
+  }
+
+  static Future<void> _copyDir(
+    Directory src,
+    Directory dest,
+    void Function(int bytesCopied) onProgress,
+  ) async {
+    if (!dest.existsSync()) await dest.create(recursive: true);
+    await for (final entity in src.list()) {
+      if (entity is File) {
+        final target = File(path.join(dest.path, path.basename(entity.path)));
+        if (!target.existsSync() ||
+            target.lengthSync() != entity.lengthSync()) {
+          await entity.copy(target.path);
+        }
+        onProgress(entity.lengthSync());
+      } else if (entity is Directory) {
+        await _copyDir(
+          entity,
+          Directory(path.join(dest.path, path.basename(entity.path))),
+          onProgress,
+        );
+      }
+    }
+  }
+
+  static Future<int> _dirSize(Directory dir) async {
+    int size = 0;
+    await for (final entity in dir.list(recursive: true)) {
+      if (entity is File) size += await entity.length();
+    }
+    return size;
+  }
+
+  static Future<bool> _dirHasDifference(
+    Directory src,
+    Directory dest,
+  ) async {
+    await for (final entity in src.list(recursive: true)) {
+      if (entity is! File) continue;
+      final relPath = path.relative(entity.path, from: src.path);
+      final target = File(path.join(dest.path, relPath));
+      if (!target.existsSync()) return true;
+      final diff = (await entity.length()) - (await target.length());
+      if (diff.abs() > 1024) return true;
+      if (diff == 0) continue;
+      if (target.lastModifiedSync().isBefore(entity.lastModifiedSync())) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static String _sanitizeDirName(String title, int avid) {
+    final clean = title
+        .replaceAll(RegExp(r'[\\/:*?"<>|]'), '_')
+        .replaceAll(RegExp(r'_+'), '_')
+        .trim();
+    return '${clean.isEmpty ? 'video' : clean}_$avid';
+  }
 }
 
 typedef SetNotifier = Set<VoidCallback>;
@@ -856,3 +1121,4 @@ extension SetNotifierExt on SetNotifier {
     }
   }
 }
+

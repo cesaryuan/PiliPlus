@@ -26,7 +26,11 @@ class _DLNAPageState extends State<DLNAPage> {
   final _searcher = DLNAManager();
   final Map<String, DLNADevice> _deviceList = {};
 
-  late final DlnaCastArgs _args = _resolveArgs();
+  late final DlnaCastArgs _args;
+  late DlnaCastMode _selectedMode = _args.hasLocalStream
+      ? DlnaCastMode.fmp4Proxy
+      : DlnaCastMode.officialDirect;
+  late int _selectedTrack = _args.initialTrackIndex;
 
   Timer? _searchTimer;
   bool _isSearching = false;
@@ -36,33 +40,26 @@ class _DLNAPageState extends State<DLNAPage> {
   double? _draggingPosSec;
   double? _draggingVolume;
 
+  /// An explicit source (including a new live room) takes priority over the remote.
   DlnaCastArgs _resolveArgs() {
     if (Get.arguments case final DlnaCastArgs castArgs) {
       return castArgs;
     }
-    if (_mgr.currentArgs != null) {
-      return _mgr.currentArgs!;
+    if (Get.parameters['url'] case final String url) {
+      return DlnaCastArgs(directUrl: url, title: Get.parameters['title']);
     }
-    return DlnaCastArgs(
-      directUrl: Get.parameters['url'],
-      title: Get.parameters['title'],
-    );
+    return _mgr.currentArgs ?? const DlnaCastArgs();
   }
 
   @override
   void initState() {
     super.initState();
+    _args = _resolveArgs();
     // Pre-populate the currently connected device so it's visible immediately.
     if (_mgr.isCasting.value &&
         _mgr.deviceKey.value != null &&
         _mgr.activeDevice != null) {
       _deviceList[_mgr.deviceKey.value!] = _mgr.activeDevice!;
-    } else if (!_mgr.isCasting.value) {
-      _mgr.mode.value = _args.hasLocalStream
-          ? DlnaCastMode.fmp4Proxy
-          : DlnaCastMode.officialDirect;
-      _mgr.selectedTrackIndex.value = _args.initialTrackIndex;
-      _mgr.qualityDesc.value = _args.qualityDesc ?? '';
     }
     _onSearch(isInit: true);
   }
@@ -164,15 +161,14 @@ class _DLNAPageState extends State<DLNAPage> {
   }
 
   Widget _buildModeBanner(ColorScheme colorScheme) {
-    final activeArgs = _mgr.isCasting.value && _mgr.currentArgs != null
-        ? _mgr.currentArgs!
-        : _args;
-
     return Obx(() {
-      final mode = _mgr.mode.value;
-      final qaLabel = _mgr.qualityDesc.value.isNotEmpty
-          ? _mgr.qualityDesc.value
-          : (activeArgs.qualityDesc ?? '当前画质');
+      final activeArgs = _args;
+      final active = _mgr.isCasting.value && identical(_mgr.currentArgs, _args);
+      final mode = active ? _mgr.mode.value : _selectedMode;
+      final track = active ? _mgr.selectedTrackIndex.value : _selectedTrack;
+      final qaLabel = activeArgs.videoTracks.isEmpty
+          ? (activeArgs.qualityDesc ?? '当前画质')
+          : activeArgs.videoTracks[track].label;
 
       final availableModes = <DlnaCastMode>[
         if (activeArgs.hasLocalStream) DlnaCastMode.fmp4Proxy,
@@ -181,18 +177,19 @@ class _DLNAPageState extends State<DLNAPage> {
       ];
 
       final subtitle = switch (mode) {
-        DlnaCastMode.fmp4Proxy =>
-          '本地实时混流，兼容性最佳；如遇闪烁或卡顿可尝试下方切换 AVC 编码',
-        DlnaCastMode.hlsProxy =>
-          'HLS 点播代理，支持电视遥控器直接拖动进度（若电视不支持请切回高清代理）',
+        DlnaCastMode.fmp4Proxy => '本地实时混流，兼容性最佳；如遇闪烁或卡顿可尝试下方切换 AVC 编码',
+        DlnaCastMode.hlsProxy => 'HLS 点播代理，支持电视遥控器直接拖动进度（若电视不支持请切回高清代理）',
         DlnaCastMode.officialDirect =>
-          'B站 TV 官方直链（普通账号通常最高 720P，断开应用后可继续播放）',
+          activeArgs.cid == null
+              ? '把当前直播地址发送到电视播放'
+              : 'B站 TV 官方直链（普通账号通常最高 720P，断开应用后可继续播放）',
       };
 
       final titleText = switch (mode) {
         DlnaCastMode.fmp4Proxy => '高清代理 · $qaLabel',
         DlnaCastMode.hlsProxy => 'HLS 代理 · $qaLabel',
-        DlnaCastMode.officialDirect => '官方直链投屏',
+        DlnaCastMode.officialDirect =>
+          activeArgs.cid == null ? '直播投屏' : '官方直链投屏',
       };
 
       return Container(
@@ -252,7 +249,9 @@ class _DLNAPageState extends State<DLNAPage> {
                       ),
                       selected: mode == m,
                       visualDensity: VisualDensity.compact,
-                      onSelected: (_) => _mgr.switchMode(m),
+                      onSelected: (_) => active
+                          ? _mgr.switchMode(m)
+                          : setState(() => _selectedMode = m),
                     ),
                 ],
               ),
@@ -272,9 +271,11 @@ class _DLNAPageState extends State<DLNAPage> {
                             activeArgs.videoTracks[i].label,
                             style: const TextStyle(fontSize: 11),
                           ),
-                          selected: _mgr.selectedTrackIndex.value == i,
+                          selected: track == i,
                           visualDensity: VisualDensity.compact,
-                          onSelected: (_) => _mgr.switchTrack(i),
+                          onSelected: (_) => active
+                              ? _mgr.switchTrack(i)
+                              : setState(() => _selectedTrack = i),
                         ),
                       ),
                   ],
@@ -290,8 +291,8 @@ class _DLNAPageState extends State<DLNAPage> {
                   final statusText = st.lastError != null
                       ? '代理异常: ${st.lastError}'
                       : st.requestCount > 0
-                          ? '电视已连接 · 已传输 $mb MB'
-                          : '等待电视连接 (${st.proxyUrl})';
+                      ? '电视已连接 · 已传输 $mb MB'
+                      : '等待电视连接 (${st.proxyUrl})';
                   return Padding(
                     padding: const EdgeInsets.only(top: 6),
                     child: Text(
@@ -316,8 +317,9 @@ class _DLNAPageState extends State<DLNAPage> {
     return Obx(() {
       final displayPos = _draggingPosSec ?? _mgr.currentPosSec.value;
       final totalDur = _mgr.totalDurationSec.value;
-      final maxDur =
-          totalDur > 0 ? totalDur : (displayPos > 0 ? displayPos : 1.0);
+      final maxDur = totalDur > 0
+          ? totalDur
+          : (displayPos > 0 ? displayPos : 1.0);
       final sliderPos = displayPos.clamp(0.0, maxDur);
       final displayVol = (_draggingVolume ?? _mgr.volume.value.toDouble())
           .clamp(0.0, 100.0);
@@ -567,11 +569,16 @@ class _DLNAPageState extends State<DLNAPage> {
                   ? Icon(Icons.check, color: colorScheme.primary)
                   : null,
               onTap: () {
-                if (isCurr && _mgr.isCastingCid(_args.cid)) return;
+                final sameSource = identical(_mgr.currentArgs, _args);
+                if (isCurr && sameSource) return;
                 _mgr.castToDevice(
                   key: key,
                   device: device,
                   args: _args,
+                  targetMode: sameSource ? _mgr.mode.value : _selectedMode,
+                  trackIndex: sameSource
+                      ? _mgr.selectedTrackIndex.value
+                      : _selectedTrack,
                 );
               },
             );

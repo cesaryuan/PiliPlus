@@ -95,28 +95,30 @@ class DynamicsController
 
   @override
   Future<void> onRefresh() {
-    final controller = this.controller;
-    if (controller != null) {
-      singleRefresh();
-      return controller.onRefresh();
-    }
-    return singleRefresh();
+    return _showRefreshFor(controller);
   }
 
   @override
-  Future<void> showRefresh() {
-    final controller = this.controller;
-    if (controller != null) {
-      singleRefresh();
-      return controller.showRefresh();
+  Future<void> showRefresh() =>
+      _showRefreshFor(controller);
+
+  Future<void> _showRefreshFor(DynamicsTabController? ctr) {
+    final refreshState = ctr?.refreshKey.currentState;
+    if (refreshState != null) {
+      return ctr!.showRefresh();
     }
-    return singleRefresh();
+    return Future.wait([
+      singleRefresh(),
+      if (ctr case final tabCtr?) tabCtr.onRefresh(),
+    ]);
   }
 
   @override
-  void animateToTop() {
-    controller?.animateToTop();
-    scrollController.animToTop();
+  Future<void> animateToTop() {
+    return Future.wait([
+      if (controller case final ctr?) ctr.animateToTop(),
+      scrollController.animToTop(),
+    ]);
   }
 
   @override
@@ -129,7 +131,7 @@ class DynamicsController
           scrollController.animToTop();
         }
         EasyThrottle.throttle(
-          'topOrRefresh',
+          topOrRefreshThrottleKey,
           const Duration(milliseconds: 500),
           showRefresh,
         );
@@ -139,6 +141,27 @@ class DynamicsController
     } else {
       super.toTopOrRefresh();
     }
+  }
+
+  @override
+  void toTopAndRefresh() {
+    EasyThrottle.throttle(
+      topAndRefreshThrottleKey,
+      const Duration(milliseconds: 500),
+      () async {
+        final ctr = controller;
+        final shouldScrollChild =
+            ctr?.scrollController.hasClients == true &&
+            ctr!.scrollController.position.pixels != 0;
+        final shouldScrollParent =
+            scrollController.hasClients &&
+            scrollController.position.pixels != 0;
+        if (shouldScrollChild || shouldScrollParent) {
+          await animateToTop();
+        }
+        await _showRefreshFor(ctr);
+      },
+    );
   }
 
   @override

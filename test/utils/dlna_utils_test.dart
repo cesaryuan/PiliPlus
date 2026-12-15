@@ -1,7 +1,26 @@
+import 'dart:convert';
+
+import 'package:PiliPlus/utils/dlna_cast_manager.dart';
 import 'package:PiliPlus/utils/dlna_utils.dart';
 import 'package:dlna_dart/dlna.dart';
 import 'package:dlna_dart/xmlParser.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
+import 'package:material_ui/material_ui.dart';
+
+/// Records the URIs a TV receives when the user switches between sources.
+class _RecordingTv extends DLNADevice {
+  _RecordingTv() : super(DeviceInfo('http://192.0.2.1', '', 'Test TV', []));
+
+  final sources = <String>[];
+
+  /// Capture transport commands without a physical receiver.
+  @override
+  Future<String> request(String action, List<int> data) async {
+    if (action == 'SetAVTransportURI') sources.add(utf8.decode(data));
+    return '';
+  }
+}
 
 DLNADevice deviceWithControlUrl(String path) => DLNADevice(
   DeviceInfo(
@@ -19,6 +38,44 @@ DLNADevice deviceWithControlUrl(String path) => DLNADevice(
 );
 
 void main() {
+  testWidgets('switch from a video to two live rooms on the same receiver', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        builder: FlutterSmartDialog.init(),
+        home: const Scaffold(),
+      ),
+    );
+    final tv = _RecordingTv();
+    final manager = DlnaCastManager.instance;
+    const sources = [
+      DlnaCastArgs(
+        directUrl: 'https://example.com/video',
+        cid: 1,
+        durationSec: 60,
+      ),
+      DlnaCastArgs(directUrl: 'https://example.com/live-a.m3u8'),
+      DlnaCastArgs(directUrl: 'https://example.com/live-b.m3u8'),
+    ];
+    for (final source in sources) {
+      await manager.castToDevice(
+        key: tv.info.URLBase,
+        device: tv,
+        args: source,
+      );
+    }
+    expect(tv.sources, hasLength(3));
+    for (final (index, source) in sources.indexed) {
+      expect(tv.sources[index], contains(source.directUrl!));
+    }
+    expect(manager.totalDurationSec.value, 0);
+    await manager.stopCasting();
+    SmartDialog.dismiss(status: SmartStatus.allToast);
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle(const Duration(milliseconds: 100));
+  });
+
   test('legacy Lebo control URL resolves before sending a cast request', () {
     final device = deviceWithControlUrl(
       '_urn:schemas-upnp-org:service:AVTransport_control',

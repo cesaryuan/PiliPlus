@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:math' as math;
-import 'dart:math';
 
 import 'package:PiliPlus/common/widgets/button/icon_button.dart';
 import 'package:PiliPlus/common/widgets/scroll_physics.dart' show ReloadMixin;
@@ -27,6 +26,7 @@ import 'package:PiliPlus/pages/dynamics_repost/view.dart';
 import 'package:PiliPlus/pages/video/related/controller.dart';
 import 'package:PiliPlus/pages/video/reply/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/models/play_repeat.dart';
+import 'package:PiliPlus/services/logger.dart';
 import 'package:PiliPlus/services/service_locator.dart';
 import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/android/android_helper.dart';
@@ -37,7 +37,6 @@ import 'package:PiliPlus/utils/feed_back.dart';
 import 'package:PiliPlus/utils/global_data.dart';
 import 'package:PiliPlus/utils/id_utils.dart';
 import 'package:PiliPlus/utils/page_utils.dart';
-import 'package:PiliPlus/utils/platform_utils.dart';
 import 'package:PiliPlus/utils/request_utils.dart';
 import 'package:PiliPlus/utils/share_utils.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
@@ -56,6 +55,9 @@ class UgcIntroController extends CommonIntroController with ReloadMixin {
   // 关注状态 默认未关注
   late final Rx<RelationData> followStatus = Rx(RelationData());
   late final RxMap staffRelations = {}.obs;
+
+  // 是否正在进入应用内小窗
+  bool isEnteringPip = false;
 
   // 是否点踩
   final RxBool hasDislike = false.obs;
@@ -121,7 +123,8 @@ class UgcIntroController extends CommonIntroController with ReloadMixin {
         // keep reversed pages
         response
           ..pages = currentDetail.pages
-          ..isPageReversed = currentDetail.isPageReversed;
+          ..listOrder = currentDetail.listOrder
+          ..originalPages = currentDetail.originalPages;
       }
       videoDetail.value = response;
       updateIndex(data: response);
@@ -165,7 +168,7 @@ class UgcIntroController extends CommonIntroController with ReloadMixin {
       _partIndex = 0;
     }
 
-    final seasonCid = data.isPageReversed ? data.pages!.last.cid : data.cid;
+    final seasonCid = data.cid;
     if (force || _seasonCid != seasonCid) {
       _seasonCid = seasonCid;
       final season = data.ugcSeason;
@@ -216,10 +219,10 @@ class UgcIntroController extends CommonIntroController with ReloadMixin {
     if (result case Success(:final response)) {
       late final stat = videoDetail.value.stat;
       if (response.like!) {
-        stat?.like = max(1, stat.like);
+        stat?.like = math.max(1, stat.like);
       }
       if (response.favorite!) {
-        stat?.favorite = max(1, stat.favorite);
+        stat?.favorite = math.max(1, stat.favorite);
       }
       hasLike.value = response.like!;
       hasDislike.value = response.dislike!;
@@ -375,22 +378,21 @@ class UgcIntroController extends CommonIntroController with ReloadMixin {
               PiliAndroidHelper.openUrl(videoUrl);
             },
           ),
-          if (PlatformUtils.isMobile)
-            ListTile(
-              dense: true,
-              title: const Text(
-                '分享视频',
-                style: TextStyle(fontSize: 14),
-              ),
-              onTap: () {
-                Get.back();
-                ShareUtils.shareText(
-                  '${videoDetail.title} '
-                  'UP主: ${videoDetail.owner!.name!}'
-                  ' - $videoUrl',
-                );
-              },
+          ListTile(
+            dense: true,
+            title: const Text(
+              '分享视频',
+              style: TextStyle(fontSize: 14),
             ),
+            onTap: () {
+              Get.back();
+              ShareUtils.shareText(
+                '${videoDetail.title} '
+                'UP主: ${videoDetail.owner!.name!}'
+                ' - $videoUrl',
+              );
+            },
+          ),
           if (isLogin)
             ListTile(
               dense: true,
@@ -512,6 +514,7 @@ class UgcIntroController extends CommonIntroController with ReloadMixin {
   Future<bool> onChangeEpisode(
     BaseEpisodeItem episode, {
     bool isStein = false,
+    bool manual = false,
   }) async {
     try {
       final String bvid = episode.bvid ?? this.bvid;
@@ -527,6 +530,10 @@ class UgcIntroController extends CommonIntroController with ReloadMixin {
       }
       if (cid == null) {
         return false;
+      }
+
+      if (manual) {
+        videoDetailCtr.plPlayerController.markManualEpisodeChange();
       }
 
       final String? cover = episode.cover;
@@ -612,9 +619,35 @@ class UgcIntroController extends CommonIntroController with ReloadMixin {
     }
   }
 
+  @override
+  void onClose() {
+    if (kDebugMode) {
+      logger.i(
+        '[UgcIntroController] onClose() called, isEnteringPip: $isEnteringPip',
+      );
+    }
+    if (isEnteringPip) return;
+    indexNotifier.dispose();
+    super.onClose();
+  }
+
+  bool _isShuffleMode(bool isPart) {
+    final videoDetail = this.videoDetail.value;
+    if (isPart) return videoDetail.listOrder.isShuffle;
+    if (videoDetailCtr.isPlayAll) return videoDetailCtr.listOrder.isShuffle;
+    if (videoDetail.ugcSeason != null) {
+      return videoDetail
+          .ugcSeason!
+          .sections![sectionIndex]
+          .listOrder
+          .isShuffle;
+    }
+    return false;
+  }
+
   /// 播放上一个
   @override
-  bool prevPlay({bool skipPart = false}) {
+  bool prevPlay({bool skipPart = false, bool manual = false}) {
     final List<BaseEpisodeItem> episodes = <BaseEpisodeItem>[];
     bool isPart = false;
     final videoDetail = this.videoDetail.value;
@@ -637,8 +670,12 @@ class UgcIntroController extends CommonIntroController with ReloadMixin {
 
     // 列表循环
     if (prevIndex < 0) {
-      if (isPart && (videoDetailCtr.isPlayAll || videoDetail.hasSeason)) {
-        return prevPlay(skipPart: true);
+      if (isPart &&
+          (videoDetailCtr.isPlayAll || videoDetail.ugcSeason != null)) {
+        return prevPlay(skipPart: true, manual: manual);
+      }
+      if (_isShuffleMode(isPart)) {
+        return false;
       }
       if (playRepeat == PlayRepeat.listCycle) {
         prevIndex = episodes.length - 1;
@@ -657,7 +694,7 @@ class UgcIntroController extends CommonIntroController with ReloadMixin {
     }
 
     if (cid != this.cid.value) {
-      onChangeEpisode(episodes[prevIndex]);
+      onChangeEpisode(episodes[prevIndex], manual: manual);
       return true;
     } else {
       return false;
@@ -666,7 +703,7 @@ class UgcIntroController extends CommonIntroController with ReloadMixin {
 
   /// 列表循环或者顺序播放时，自动播放下一个
   @override
-  bool nextPlay({bool skipPart = false}) {
+  bool nextPlay({bool skipPart = false, bool manual = false}) {
     try {
       final List<BaseEpisodeItem> episodes = <BaseEpisodeItem>[];
       bool isPart = false;
@@ -690,7 +727,10 @@ class UgcIntroController extends CommonIntroController with ReloadMixin {
 
       if (episodes.isEmpty) {
         if (playRepeat == PlayRepeat.listCycle) {
-          videoDetailCtr.plPlayerController.play(repeat: true);
+          videoDetailCtr.plPlayerController.play(
+            repeat: true,
+            userInitiated: manual,
+          );
           return true;
         }
         if (playRepeat == PlayRepeat.autoPlayRelated &&
@@ -715,9 +755,12 @@ class UgcIntroController extends CommonIntroController with ReloadMixin {
       if (nextIndex >= episodes.length) {
         if (isPart &&
             (videoDetailCtr.isPlayAll || videoDetail.ugcSeason != null)) {
-          return nextPlay(skipPart: true);
+          return nextPlay(skipPart: true, manual: manual);
         }
 
+        if (_isShuffleMode(isPart)) {
+          return false;
+        }
         if (playRepeat == PlayRepeat.listCycle) {
           nextIndex = 0;
         } else if (playRepeat == PlayRepeat.autoPlayRelated &&
@@ -738,7 +781,7 @@ class UgcIntroController extends CommonIntroController with ReloadMixin {
       }
 
       if (cid != this.cid.value) {
-        onChangeEpisode(episodes[nextIndex]);
+        onChangeEpisode(episodes[nextIndex], manual: manual);
         return true;
       } else {
         return false;
@@ -813,9 +856,4 @@ class UgcIntroController extends CommonIntroController with ReloadMixin {
     );
   }
 
-  @override
-  void onClose() {
-    indexNotifier.dispose();
-    super.onClose();
-  }
 }

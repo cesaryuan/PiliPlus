@@ -1,11 +1,11 @@
 part of 'package:PiliPlus/pages/live_room/controller.dart';
 
-mixin _LiveTimeMixin on GetxController {
+mixin _LiveTimeMixin on GetxController, _LiveDataMixin {
   Timer? _liveTimeTimer;
   late final liveTime = RxnInt();
 
   void _startLiveTimeTimer() {
-    if (isClosed) return;
+    if (isControllerClosed) return;
     if (liveTime.value != null) {
       _liveTimeTimer ??= Timer.periodic(
         const Duration(minutes: 5),

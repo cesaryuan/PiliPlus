@@ -3,22 +3,25 @@ import 'dart:math' as math;
 
 import 'package:PiliPlus/common/style.dart';
 import 'package:PiliPlus/common/widgets/draggable_sheet/dyn.dart';
+import 'package:PiliPlus/common/widgets/flutter/popup_menu.dart';
 import 'package:PiliPlus/common/widgets/marquee.dart';
 import 'package:PiliPlus/pages/live_room/controller.dart';
 import 'package:PiliPlus/pages/setting/models/play_settings.dart'
     show showPlayerVolumeDialog;
 import 'package:PiliPlus/pages/video/widgets/header_control.dart';
+import 'package:PiliPlus/pages/video/widgets/header_mixin.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/widgets/common_btn.dart';
 import 'package:PiliPlus/services/shutdown_timer_service.dart'
     show shutdownTimerService;
 import 'package:PiliPlus/utils/android/android_helper.dart';
-import 'package:PiliPlus/utils/extension/string_ext.dart';
 import 'package:PiliPlus/utils/ios/pip_helper.dart';
 import 'package:PiliPlus/utils/platform_utils.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
+import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:collection/collection.dart';
+import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:get/get.dart';
 import 'package:material_design_icons_flutter/material_design_icons_flutter.dart';
@@ -51,7 +54,7 @@ class LiveHeaderControl extends StatefulWidget {
 }
 
 class _LiveHeaderControlState extends State<LiveHeaderControl>
-    with TimeBatteryMixin {
+    with HeaderMixin, TimeBatteryMixin {
   @override
   late final plPlayerController = widget.plPlayerController;
 
@@ -69,6 +72,8 @@ class _LiveHeaderControlState extends State<LiveHeaderControl>
     final isFullScreen = this.isFullScreen;
     showCurrTimeIfNeeded(isFullScreen);
     final liveController = widget.liveController;
+    final showCastButton =
+        PlatformUtils.isDesktop || !MediaQuery.isPortraitOf(context);
     Widget child;
     child = Obx(
       key: titleKey,
@@ -180,12 +185,25 @@ class _LiveHeaderControlState extends State<LiveHeaderControl>
                 color: Colors.white,
               ),
             ),
+          if (showCastButton)
+            ComBtn(
+              height: 30,
+              tooltip: '投屏',
+              onTap: liveController.onCast,
+              icon: const Icon(
+                size: 18,
+                Icons.cast,
+                color: Colors.white,
+              ),
+            ),
           Obx(
             () => ComBtn(
               height: btnHeight,
               tooltip: '仅播放音频',
               onTap: () {
                 plPlayerController.onlyPlayAudio.toggle();
+                plPlayerController.markManualOnlyPlayAudio(
+                    plPlayerController.onlyPlayAudio.value);
                 widget.onPlayAudio();
               },
               icon: plPlayerController.onlyPlayAudio.value
@@ -239,28 +257,57 @@ class _LiveHeaderControlState extends State<LiveHeaderControl>
           if (plPlayerController.videoPlayerController case final player?)
             SizedBox.square(
               dimension: 30,
-              child: PopupMenuButton(
+              child: StaticPopupMenuButton(
                 iconSize: 18,
                 padding: .zero,
-                iconColor: Colors.white,
+                menuPadding: EdgeInsets.zero,
+                menuItemOuterPadding: EdgeInsets.zero,
+                icon: const Icon(Icons.more_vert, color: Colors.white),
                 itemBuilder: (context) => [
                   PopupMenuItem(
-                    height: 35,
+                    height: 42,
                     onTap: _showLiveStreamDialog,
                     child: const Row(
                       spacing: 8,
                       children: [
-                        Icon(Icons.alt_route, size: 17),
+                        Icon(Icons.alt_route, size: 20),
                         Text('切换路线', style: TextStyle(fontSize: 14)),
                       ],
                     ),
                   ),
+                  if (!showCastButton)
+                    PopupMenuItem(
+                      height: 42,
+                      onTap: liveController.onCast,
+                      child: const Row(
+                        spacing: 8,
+                        children: [
+                          Icon(Icons.cast, size: 20),
+                          Text('投屏', style: TextStyle(fontSize: 14)),
+                        ],
+                      ),
+                    ),
+                  // 全屏下也能进入（点击后先退全屏再收起）；系统 PiP 中没有控制栏，排除
+                  // 桌面小窗形态下不能 pop 本页，不提供入口
+                  if (!plPlayerController.isDesktopPip &&
+                      !plPlayerController.isPipMode)
+                    PopupMenuItem(
+                      height: 42,
+                      onTap: () => liveController.onRequestInAppPip?.call(),
+                      child: const Row(
+                        spacing: 8,
+                        children: [
+                          Icon(Icons.picture_in_picture_alt_outlined, size: 20),
+                          Text('应用内画中画', style: TextStyle(fontSize: 14)),
+                        ],
+                      ),
+                    ),
                   PopupMenuItem(
-                    height: 35,
+                    height: 42,
                     child: const Row(
                       spacing: 8,
                       children: [
-                        Icon(Icons.info_outline, size: 17),
+                        Icon(Icons.info_outline, size: 20),
                         Text('播放信息', style: TextStyle(fontSize: 14)),
                       ],
                     ),
@@ -269,15 +316,29 @@ class _LiveHeaderControlState extends State<LiveHeaderControl>
                       player: player,
                     ),
                   ),
+                  if (!plPlayerController.onlyPlayAudio.value)
+                    PopupMenuItem(
+                      height: 42,
+                      onTap: showVideoPictureParameters,
+                      child: const Row(
+                        spacing: 8,
+                        children: [
+                          Icon(Icons.tune, size: 20),
+                          Text('视频参数', style: TextStyle(fontSize: 14)),
+                        ],
+                      ),
+                    ),
                   if (PlatformUtils.isMobile)
                     PopupMenuItem(
-                      height: 35,
+                      height: 42,
                       child: Row(
                         spacing: 8,
                         children: [
-                          const Icon(Icons.volume_up, size: 17),
+                          const Icon(Icons.volume_up, size: 20),
                           Text(
-                            '播放器音量: ${player.getProperty('volume').subLength(3)}%',
+                            Pref.enableAppVolume
+                                ? '应用内音量开启时不生效'
+                                : '播放器音量: ${Pref.playerVolume.toStringAsFixed(0)}%',
                             style: const TextStyle(fontSize: 14),
                           ),
                         ],
@@ -285,7 +346,11 @@ class _LiveHeaderControlState extends State<LiveHeaderControl>
                       onTap: () => showPlayerVolumeDialog(
                         context,
                         () {},
-                        onChanged: player.setVolume,
+                        onChanged: (value) =>
+                            widget.plPlayerController.setVolumeCapped(
+                              player,
+                              value / 100,
+                            ),
                       ),
                     ),
                 ],
@@ -298,6 +363,10 @@ class _LiveHeaderControlState extends State<LiveHeaderControl>
 
   void _showLiveStreamDialog() {
     final controller = widget.liveController;
+    if (controller.stream == null) {
+      SmartDialog.showToast('直播流信息未就绪');
+      return;
+    }
     showModalBottomSheet(
       context: context,
       useSafeArea: true,
@@ -347,7 +416,7 @@ class _LiveHeaderControlState extends State<LiveHeaderControl>
                     padding: .only(
                       bottom: MediaQuery.viewPaddingOf(context).bottom + 100,
                     ),
-                    children: controller.stream.mapIndexed((si, stream) {
+                    children: controller.stream!.mapIndexed((si, stream) {
                       final isCurrStream = si == controller.streamIndex;
                       final streamColor = isCurrStream
                           ? secondary

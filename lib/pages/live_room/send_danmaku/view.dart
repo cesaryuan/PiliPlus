@@ -1,4 +1,5 @@
-import 'package:PiliPlus/common/widgets/button/icon_button.dart';
+import 'package:PiliPlus/common/style.dart';
+import 'package:PiliPlus/common/widgets/button/toolbar_icon_button.dart';
 import 'package:PiliPlus/common/widgets/flutter/text_field/text_field.dart';
 import 'package:PiliPlus/common/widgets/view_safe_area.dart';
 import 'package:PiliPlus/http/live.dart';
@@ -9,6 +10,7 @@ import 'package:PiliPlus/pages/live_emote/controller.dart';
 import 'package:PiliPlus/pages/live_emote/view.dart';
 import 'package:PiliPlus/pages/live_room/controller.dart';
 import 'package:PiliPlus/pages/live_room/medal/medal_mixin.dart';
+import 'package:PiliPlus/pages/member/widget/medal_widget.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart' hide TextField;
@@ -46,6 +48,39 @@ class _ReplyPageState extends CommonRichTextPubPageState<LiveSendDmPanel>
     super.dispose();
   }
 
+  Widget get fansMedalBtn {
+    if (!liveController.isMainLogin) return const SizedBox.shrink();
+    return Obx(() {
+      final medal = liveController.medal.value;
+      if (medal == null) {
+        return ToolbarIconButton(
+          tooltip: '粉丝勋章',
+          selected: false,
+          icon: const Icon(Icons.workspace_premium_outlined, size: 22),
+          onPressed: showMedalDialog,
+        );
+      }
+      return Tooltip(
+        message: '粉丝勋章',
+        child: Material(
+          type: MaterialType.transparency,
+          borderRadius: Style.mdRadius,
+          child: InkWell(
+            borderRadius: Style.mdRadius,
+            onTap: showMedalDialog,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+              child: MedalWidget.fromMedalInfo(
+                medal: medal,
+                padding: MedalWidget.mediumPadding,
+              ),
+            ),
+          ),
+        ),
+      );
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     return ViewSafeArea(
@@ -60,7 +95,7 @@ class _ReplyPageState extends CommonRichTextPubPageState<LiveSendDmPanel>
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              buildInputView(),
+              ...buildInputView(theme),
               Flexible(child: buildPanelContainer(Colors.transparent)),
             ],
           ),
@@ -91,73 +126,72 @@ class _ReplyPageState extends CommonRichTextPubPageState<LiveSendDmPanel>
     ),
   );
 
-  Widget buildInputView() {
-    return Padding(
-      padding: const .only(left: 8, top: 2, right: 8),
-      child: Row(
-        children: [
-          Obx(
-            () {
-              final isEmoji = panelType.value == .emoji;
-              return iconButton(
-                tooltip: '表情',
-                onPressed: () => updatePanelType(isEmoji ? .keyboard : .emoji),
-                iconSize: 22,
-                icon: const Icon(Icons.emoji_emotions_outlined),
-                iconColor: isEmoji
-                    ? theme.colorScheme.primary
-                    : theme.colorScheme.onSurfaceVariant,
-              );
-            },
-          ),
-          ?medalBtn,
-          const SizedBox(width: 12),
-          Expanded(
-            child: RichTextField(
-              key: key,
-              textInputAction: .send,
-              controller: editController,
-              autofocus: false,
-              onChanged: onChanged,
-              onSubmitted: onSubmitted,
-              focusNode: focusNode,
-              decoration: const InputDecoration(
-                hintText: "输入弹幕内容",
-                border: InputBorder.none,
-                hintStyle: TextStyle(fontSize: 14),
-              ),
-              style: theme.textTheme.bodyLarge,
-              // inputFormatters: [LengthLimitingTextInputFormatter(20)],
+  List<Widget> buildInputView(ThemeData theme) {
+    return [
+      Padding(
+        padding: const EdgeInsets.only(
+          top: 12,
+          right: 15,
+          left: 15,
+          bottom: 10,
+        ),
+        child: Listener(
+          onPointerUp: (event) {
+            if (panelType.value != .keyboard) {
+              updatePanelType(.keyboard);
+            }
+          },
+          child: RichTextField(
+            key: key,
+            controller: editController,
+            minLines: 1,
+            maxLines: 2,
+            autofocus: false,
+            textInputAction: TextInputAction.send,
+            onChanged: onChanged,
+            onSubmitted: onSubmitted,
+            focusNode: focusNode,
+            decoration: const InputDecoration(
+              hintText: "输入弹幕内容",
+              border: InputBorder.none,
+              hintStyle: TextStyle(fontSize: 14),
             ),
+            style: theme.textTheme.bodyLarge,
           ),
-          Obx(
-            () => enablePublish.value
-                ? iconButton(
-                    iconSize: 22,
-                    iconColor: theme.colorScheme.onSurfaceVariant,
-                    onPressed: () {
-                      editController.clear();
-                      enablePublish.value = false;
-                    },
-                    icon: const Icon(Icons.clear),
-                  )
-                : const SizedBox.shrink(),
-          ),
-          const SizedBox(width: 12),
-          Obx(
-            () => iconButton(
-              tooltip: '发送',
-              iconSize: 22,
-              iconColor: enablePublish.value
-                  ? theme.colorScheme.primary
-                  : theme.colorScheme.outline,
-              onPressed: enablePublish.value ? onPublishThrottle : null,
-              icon: const Icon(Icons.send),
-            ),
-          ),
-        ],
+        ),
       ),
-    );
+      Divider(
+        height: 1,
+        color: theme.dividerColor.withValues(alpha: 0.1),
+      ),
+      Container(
+        height: 52,
+        padding: const .symmetric(horizontal: 12),
+        child: Row(
+          mainAxisAlignment: .spaceBetween,
+          children: [
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                emojiBtn,
+                const SizedBox(width: 4),
+                fansMedalBtn,
+              ],
+            ),
+            Obx(
+              () => FilledButton.tonal(
+                onPressed: enablePublish.value ? onPublishThrottle : null,
+                style: FilledButton.styleFrom(
+                  visualDensity: .compact,
+                  padding: const .symmetric(horizontal: 20, vertical: 10),
+                ),
+                child: const Text('发送'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    ];
   }
 
   @override

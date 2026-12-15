@@ -40,17 +40,11 @@ class AccountManager extends Interceptor {
     return cookies.map((cookie) => '${cookie.name}=${cookie.value}').join('; ');
   }
 
-  /// 先绑定原始路径对应的账号，再移除进度标记，保证响应 Cookie 归属正确
   @override
   void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
-    final account = _bindRequestAccount(options);
-    if (options.path.endsWith('#progress#')) {
-      options.path = options.path.substring(
-        0,
-        options.path.length - '#progress#'.length,
-      );
-    }
     final path = options.path;
+
+    final account = _bindRequestAccount(options);
 
     if (account is NoAccount || _skipCookie(path)) return handler.next(options);
 

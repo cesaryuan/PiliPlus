@@ -20,6 +20,7 @@ import 'package:PiliPlus/pages/common/common_intro_controller.dart';
 import 'package:PiliPlus/pages/dynamics_repost/view.dart';
 import 'package:PiliPlus/pages/video/reply/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/models/play_repeat.dart';
+import 'package:PiliPlus/services/logger.dart';
 import 'package:PiliPlus/services/service_locator.dart';
 import 'package:PiliPlus/utils/android/android_helper.dart';
 import 'package:PiliPlus/utils/bili_utils.dart';
@@ -27,7 +28,6 @@ import 'package:PiliPlus/utils/feed_back.dart';
 import 'package:PiliPlus/utils/global_data.dart';
 import 'package:PiliPlus/utils/id_utils.dart';
 import 'package:PiliPlus/utils/page_utils.dart';
-import 'package:PiliPlus/utils/platform_utils.dart';
 import 'package:PiliPlus/utils/share_utils.dart';
 import 'package:PiliPlus/utils/utils.dart';
 import 'package:flutter/foundation.dart' show kDebugMode;
@@ -38,6 +38,7 @@ import 'package:material_ui/material_ui.dart';
 typedef OnChangePgcEpisode = Function(
   BaseEpisodeItem episode, {
   PgcEpisodeType? episodeType,
+  bool manual,
 });
 
 class PgcIntroController extends CommonIntroController {
@@ -53,6 +54,9 @@ class PgcIntroController extends CommonIntroController {
   late PgcEpisodeType episodeType;
 
   ScrollController? seasonController;
+
+  // 是否正在进入应用内小窗
+  bool isEnteringPip = false;
 
   @override
   (Object, int) get getFavRidType => (epId, 24);
@@ -101,6 +105,19 @@ class PgcIntroController extends CommonIntroController {
       }
       queryVideoTags();
     }
+  }
+
+  @override
+  void onClose() {
+    if (kDebugMode) {
+      logger.i(
+        '[PgcIntroController] onClose() called, isEnteringPip: $isEnteringPip',
+      );
+    }
+    if (isEnteringPip) return;
+    seasonController?.dispose();
+    seasonController = null;
+    super.onClose();
   }
 
   // 获取点赞/投币/收藏状态
@@ -170,18 +187,17 @@ class PgcIntroController extends CommonIntroController {
               PiliAndroidHelper.openUrl(videoUrl);
             },
           ),
-          if (PlatformUtils.isMobile)
-            DialogOption(
-              child: const Text('分享视频', style: TextStyle(fontSize: 14)),
-              onPressed: () {
-                final item = findEpisode(cid.value);
-                Get.back();
-                ShareUtils.shareText(
-                  '${pgcItem.title} ${item.showTitle}'
-                  ' - $videoUrl',
-                );
-              },
-            ),
+          DialogOption(
+            child: const Text('分享视频', style: TextStyle(fontSize: 14)),
+            onPressed: () {
+              final item = findEpisode(cid.value);
+              Get.back();
+              ShareUtils.shareText(
+                '${pgcItem.title} ${item.showTitle}'
+                ' - $videoUrl',
+              );
+            },
+          ),
           if (isLogin)
             DialogOption(
               child: const Text('分享至动态', style: TextStyle(fontSize: 14)),
@@ -272,6 +288,7 @@ class PgcIntroController extends CommonIntroController {
   @override
   Future<bool> onChangeEpisode(
     BaseEpisodeItem episode, {
+    bool manual = false,
     PgcEpisodeType? episodeType,
   }) async {
     try {
@@ -287,6 +304,10 @@ class PgcIntroController extends CommonIntroController {
         return false;
       }
       final String? cover = episode.cover;
+
+      if (manual) {
+        videoDetailCtr.plPlayerController.markManualEpisodeChange();
+      }
 
       // 重新获取视频资源
       this.epId = epId;
@@ -366,7 +387,7 @@ class PgcIntroController extends CommonIntroController {
   }
 
   @override
-  bool prevPlay() {
+  bool prevPlay({bool manual = false}) {
     final episodes = this.episodes;
     int currentIndex = episodes.indexWhere(
       (e) => e.cid == videoDetailCtr.cid.value,
@@ -380,13 +401,13 @@ class PgcIntroController extends CommonIntroController {
         return false;
       }
     }
-    onChangeEpisode(episodes[prevIndex]);
+    onChangeEpisode(episodes[prevIndex], manual: manual);
     return true;
   }
 
   /// 列表循环或者顺序播放时，自动播放下一个；自动连播时，播放相关视频
   @override
-  bool nextPlay() {
+  bool nextPlay({bool manual = false}) {
     try {
       final episodes = this.episodes;
 
@@ -404,7 +425,7 @@ class PgcIntroController extends CommonIntroController {
           return false;
         }
       }
-      onChangeEpisode(episodes[nextIndex]);
+      onChangeEpisode(episodes[nextIndex], manual: manual);
       return true;
     } catch (_) {
       return false;
@@ -557,10 +578,4 @@ class PgcIntroController extends CommonIntroController {
     return false;
   }
 
-  @override
-  void onClose() {
-    seasonController?.dispose();
-    seasonController = null;
-    super.onClose();
-  }
 }

@@ -26,6 +26,7 @@ import 'package:PiliPlus/pages/dynamics/widgets/vote.dart';
 import 'package:PiliPlus/pages/member/widget/medal_widget.dart';
 import 'package:PiliPlus/pages/save_panel/view.dart';
 import 'package:PiliPlus/pages/video/controller.dart';
+import 'package:PiliPlus/pages/audio/controller.dart';
 import 'package:PiliPlus/pages/video/reply/widgets/reply_threaded_indent_box.dart';
 import 'package:PiliPlus/pages/video/reply/widgets/zan_grpc.dart';
 import 'package:PiliPlus/pages/video/reply_reply/tree.dart';
@@ -431,7 +432,7 @@ class ReplyItemGrpc extends StatelessWidget {
   final Int64? upMid;
   final ValueChanged<ReplyInfo>? dialogueCallback;
   final ValueGetter<Iterable<ReplyInfo>>? getReplyChain;
-  final ValueGetter<String>? getTag;
+  final ValueGetter<String?>? getTag;
   final VoidCallback? onViewImage;
   final ValueChanged<ReplyInfo>? onCheckReply;
   final ValueChanged<ReplyInfo>? onToggleTop;
@@ -598,7 +599,7 @@ class ReplyItemGrpc extends StatelessWidget {
     return _replyUserInfoLayout(
       nameRow: _replyUserNameRow(
         name: Text(
-          member.name,
+          remarkedName(member.mid.toInt(), member.name),
           maxLines: 1,
           overflow: .ellipsis,
           style: TextStyle(
@@ -915,7 +916,7 @@ class ReplyItemGrpc extends StatelessWidget {
           TextSpan(
             children: [
               TextSpan(
-                text: childReply.member.name,
+                text: remarkedName(childReply.member.mid.toInt(), childReply.member.name),
                 style: TextStyle(color: colorScheme.primary),
                 recognizer: NoDeadlineTapGestureRecognizer()
                   ..onTap = () {
@@ -1150,10 +1151,13 @@ class ReplyItemGrpc extends StatelessWidget {
           try {
             final tag = getTag?.call() ?? Get.arguments?['heroTag'];
             if (tag != null) {
-              final ctr = Get.find<VideoDetailController>(tag: tag);
-              isValid =
-                  DurationUtils.parseDuration(matchStr) * 1000 <=
-                  ctr.data.timeLength!;
+              final seconds = DurationUtils.parseDuration(matchStr);
+              if (Get.isRegistered<AudioController>(tag: tag)) {
+                isValid = seconds <= Get.find<AudioController>(tag: tag).duration.value;
+              } else {
+                final ctr = Get.find<VideoDetailController>(tag: tag);
+                isValid = seconds * 1000 <= (ctr.data.timeLength ?? 0);
+              }
             }
           } catch (e) {
             if (kDebugMode) debugPrint('failed to validate: $e');
@@ -1167,13 +1171,14 @@ class ReplyItemGrpc extends StatelessWidget {
                       ..onTap = () {
                         try {
                           SmartDialog.showToast('跳转至：$matchStr');
-                          Get.find<VideoDetailController>(
-                            tag: Get.arguments['heroTag'],
-                          ).plPlayerController.seekTo(
-                            Duration(
-                              seconds: DurationUtils.parseDuration(matchStr),
-                            ),
-                          );
+                          final tag = getTag?.call() ?? Get.arguments?['heroTag'];
+                          final duration = Duration(seconds: DurationUtils.parseDuration(matchStr));
+                          if (Get.isRegistered<AudioController>(tag: tag)) {
+                            Get.find<AudioController>(tag: tag).seekTo(duration);
+                          } else {
+                            Get.find<VideoDetailController>(tag: tag)
+                                .plPlayerController.seekTo(duration);
+                          }
                         } catch (e) {
                           SmartDialog.showToast('跳转失败: $e');
                         }
@@ -1441,6 +1446,23 @@ class ReplyItemGrpc extends StatelessWidget {
             minLeadingWidth: 0,
             leading: Icon(Icons.error_outline, color: errorColor, size: 19),
             title: Text('举报', style: style.copyWith(color: errorColor)),
+          ),
+        if (item.member.mid != Int64.ZERO)
+          ListTile(
+            onTap: () {
+              final mid = item.member.mid.toInt();
+              final rawName = item.member.name.trim();
+              final name = rawName.isEmpty ? 'UID:$mid' : rawName;
+              final mids = Map<int, String>.from(Pref.replyBlockedMids);
+              mids[mid] = name;
+              Pref.replyBlockedMids = mids;
+              ReplyGrpc.replyBlockedMids = mids;
+              Get.back();
+              SmartDialog.showToast('已屏蔽 $name');
+            },
+            minLeadingWidth: 0,
+            leading: const Icon(Icons.person_off_outlined, size: 19),
+            title: Text('屏蔽用户', style: style),
           ),
         if (replyLevel == 1 && !isSubReply && ownerMid == upMid)
           ListTile(

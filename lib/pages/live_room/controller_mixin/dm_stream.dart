@@ -15,6 +15,9 @@ mixin _LiveDMStreamMixin
   late final RxnString onlineCount = RxnString();
   late final RxnString watchedShow = RxnString();
   Widget get watchedWidget => Obx(() {
+    if (isUnstartedRoom.value) {
+      return const SizedBox.shrink();
+    }
     if (watchedShow.value case final watchedShow?) {
       return Text(
         watchedShow,

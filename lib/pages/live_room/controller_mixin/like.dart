@@ -39,7 +39,9 @@ mixin _LiveLikeMixin on GetxController, _LiveDataMixin {
 
   @override
   void onClose() {
-    _stopLiveLikeTimer();
+    if (!isInPipMode.value) {
+      _stopLiveLikeTimer();
+    }
     super.onClose();
   }
 }

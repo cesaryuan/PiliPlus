@@ -14,6 +14,7 @@ import 'package:PiliPlus/pages/video/controller.dart';
 import 'package:PiliPlus/pages/video/introduction/ugc/widgets/triple_mixin.dart';
 import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/global_data.dart';
+import 'package:PiliPlus/utils/id_utils.dart';
 import 'package:PiliPlus/utils/page_utils.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
@@ -61,8 +62,8 @@ abstract class CommonIntroController extends GetxController
 
   void queryVideoIntro();
 
-  bool prevPlay();
-  bool nextPlay();
+  bool prevPlay({bool manual = false});
+  bool nextPlay({bool manual = false});
 
   void actionShareVideo(BuildContext context);
 
@@ -70,6 +71,22 @@ abstract class CommonIntroController extends GetxController
 
   // 同时观看
   final bool isShowOnlineTotal = Pref.enableOnlineTotal;
+  // 当前分P弹幕数
+  final bool isShowDmCount = Pref.enableDmCount;
+  bool _fullscreenOnlineTotal = false;
+  bool get _needsOnlineTotal => isShowOnlineTotal || _fullscreenOnlineTotal;
+
+  void setFullscreenOnlineTotal(bool show) {
+    if (_fullscreenOnlineTotal == show) return;
+    final wasNeeded = _needsOnlineTotal;
+    _fullscreenOnlineTotal = show;
+    if (!wasNeeded && _needsOnlineTotal) {
+      startTimer();
+    } else if (wasNeeded && !_needsOnlineTotal) {
+      cancelTimer();
+      timer = null;
+    }
+  }
   late final RxString total = '1'.obs;
   Timer? timer;
 
@@ -87,7 +104,7 @@ abstract class CommonIntroController extends GetxController
   }
 
   void startTimer() {
-    if (isShowOnlineTotal) {
+    if (_needsOnlineTotal) {
       queryOnlineTotal();
       timer ??= Timer.periodic(const Duration(seconds: 10), (Timer timer) {
         queryOnlineTotal();
@@ -102,7 +119,7 @@ abstract class CommonIntroController extends GetxController
 
   // 查看同时在看人数
   Future<void> queryOnlineTotal() async {
-    if (!isShowOnlineTotal) {
+    if (!_needsOnlineTotal) {
       return;
     }
     final result = await VideoHttp.onlineTotal(
@@ -128,9 +145,10 @@ abstract class CommonIntroController extends GetxController
       return;
     }
     final res = await VideoHttp.coinVideo(
-      bvid: bvid,
+      aid: IdUtils.bv2av(bvid),
       multiply: coin,
       selectLike: coinWithLike ? 1 : 0,
+      referer: 'https://www.bilibili.com/video/$bvid',
     );
     if (res.isSuccess) {
       SmartDialog.showToast('投币成功');
@@ -242,7 +260,7 @@ mixin FavMixin on TripleMixin {
           if (result.isSuccess) {
             updateFavCount(hasFav ? -1 : 1);
             this.hasFav.toggle();
-            SmartDialog.showToast('${hasFav ? '取消' : ''}收藏成功');
+            SmartDialog.showToast(hasFav ? '已从默认收藏夹中移除' : '已加入默认收藏夹');
           } else {
             result.toast();
           }

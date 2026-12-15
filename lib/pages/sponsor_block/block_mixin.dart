@@ -27,6 +27,7 @@ mixin BlockConfigMixin {
   late final blockColor = Pref.blockColor;
   late final blockLimit = Pref.blockLimit * 1000;
   late final blockSettings = Pref.blockSettings;
+  late final blockSkipWhenSeekIntoSegment = Pref.blockSkipWhenSeekIntoSegment;
   late final enableList = blockSettings
       .where((item) => item.second != SkipType.disable)
       .map((item) => item.first.name)
@@ -41,7 +42,9 @@ mixin BlockMixin on GetxController {
   StreamSubscription<Duration>? _blockListener;
   StreamSubscription<Duration>? get blockListener => _blockListener;
   late final List<SegmentModel> _segmentList = <SegmentModel>[];
+  List<SegmentModel> get segmentList => _segmentList;
   late final RxList<Segment> segmentProgressList = <Segment>[].obs;
+  bool _segmentSourceIsBlock = false;
 
   Timer? _skipTimer;
   late final listKey = GlobalKey<AnimatedListState>();
@@ -54,6 +57,7 @@ mixin BlockMixin on GetxController {
   bool get preInitPlayer;
   int get currPosInMilliseconds;
   bool get isFullScreen => false;
+  bool get canAutoSkip => true;
 
   bool get isUgc;
   bool get isFileSource => false;
@@ -77,17 +81,22 @@ mixin BlockMixin on GetxController {
     }
   }
 
-  Future<void> initSkip() async {
+  void initSkip() {
     if (isClosed) return;
-    if (_segmentList.isNotEmpty) {
-      _blockListener?.cancel();
-      await player?.stream.buffer.first;
-      if (isClosed) return;
-      _blockListener = player?.stream.position.listen(_onPosChanged);
-    }
+    final currentPlayer = player;
+    if (_segmentList.isEmpty || currentPlayer == null) return;
+    cancelBlockListener();
+    // buffer 是无重放广播流，离线或已缓冲的视频可能不再发出 buffer 事件。
+    _blockListener = currentPlayer.stream.position.listen((position) {
+      if (!isClosed && identical(player, currentPlayer) &&
+          currentPlayer.state.duration > Duration.zero) {
+        _onPosChanged(position);
+      }
+    });
   }
 
   void _onPosChanged(Duration position) {
+    if (!canAutoSkip) return;
     final currentPos = position.inSeconds;
     if (currentPos != _lastBlockPos) {
       _lastBlockPos = currentPos;
@@ -97,15 +106,17 @@ mixin BlockMixin on GetxController {
         //   debugPrint(
         //       '${position.inSeconds},,${item.segment.first},,${item.segment.second},,${item.skipType.name},,${item.hasSkipped}');
         // }
-        if (msPos >= item.segment.$1 && msPos < item.segment.$2) {
+        if (msPos >= item.segment.$1 && msPos < item.segment.$2 &&
+            (blockConfig.blockSkipWhenSeekIntoSegment ||
+                msPos - item.segment.$1 < 1000)) {
           switch (item.skipType) {
             case SkipType.alwaysSkip:
-              onSkip(item);
+              onSkip(item, userInitiated: false);
               break;
             case SkipType.skipOnce:
               if (!item.hasSkipped) {
                 item.hasSkipped = true;
-                onSkip(item);
+                onSkip(item, userInitiated: false);
               }
               break;
             case SkipType.skipManually:
@@ -129,25 +140,32 @@ mixin BlockMixin on GetxController {
     }
   }
 
-  void handleSBData(List<SegmentItemModel> list) {
+  Future<void> handleSBData(
+    List<SegmentItemModel> list, {
+    bool? useBlockConfig,
+    bool? isBlockSource,
+  }) async {
     if (isClosed) return;
-
     if (list.isNotEmpty) {
       try {
+        final effectiveIsBlock = isBlockSource ?? isBlock;
+        final effectiveUseBlockConfig = useBlockConfig ?? effectiveIsBlock;
         final duration = list.first.videoDuration ?? timeLength!;
+        _segmentSourceIsBlock = effectiveIsBlock;
         // segmentList
         _segmentList.addAll(
           list
               .where(
                 (item) =>
-                    blockConfig.enableList.contains(item.category) &&
+                    (!effectiveUseBlockConfig ||
+                        blockConfig.enableList.contains(item.category)) &&
                     item.segment[1] >= item.segment[0],
               )
               .map(
                 (item) {
                   final segmentModel = SegmentModel.fromItemModel(
                     item,
-                    isBlock ? blockConfig : null,
+                    effectiveUseBlockConfig ? blockConfig : null,
                   );
                   if (segmentModel.segment == const (0, 0)) {
                     videoLabel?.value +=
@@ -221,20 +239,27 @@ mixin BlockMixin on GetxController {
     }
   }
 
-  Future<void>? seekTo(Duration duration);
+  Future<void>? seekTo(Duration duration, {bool userInitiated = true});
 
   void _skipToast(SegmentModel item) {
     if (autoPlay && Pref.blockToast) {
       _showBlockToast('已跳过${item.segmentType.shortTitle}片段');
     }
-    if (isBlock && Pref.blockTrack) {
+    if (_segmentSourceIsBlock && Pref.blockTrack) {
       SponsorBlock.viewedVideoSponsorTime(item.uuid);
     }
   }
 
-  Future<void> onSkip(SegmentModel item, {bool isSkip = true}) async {
+  Future<void> onSkip(
+    SegmentModel item, {
+    bool isSkip = true,
+    bool userInitiated = true,
+  }) async {
     try {
-      await seekTo(Duration(milliseconds: item.segment.$2));
+      await seekTo(
+        Duration(milliseconds: item.segment.$2),
+        userInitiated: userInitiated,
+      );
       if (isSkip) {
         _skipToast(item);
       } else {
@@ -349,14 +374,14 @@ mixin BlockMixin on GetxController {
     showDialog(
       context: Get.context!,
       builder: (context) => SimpleDialog(
-        clipBehavior: .hardEdge,
-        contentPadding: const .symmetric(vertical: 10),
+        clipBehavior: Clip.hardEdge,
+        contentPadding: const EdgeInsets.symmetric(vertical: 10),
         children: _segmentList
             .map(
               (item) => ListTile(
                 onTap: () {
                   Get.back();
-                  if (isBlock) {
+                  if (_segmentSourceIsBlock) {
                     _showVoteDialog(item);
                   }
                 },
@@ -446,6 +471,7 @@ mixin BlockMixin on GetxController {
   void resetBlock() {
     cancelBlockListener();
     _lastBlockPos = null;
+    _segmentSourceIsBlock = false;
     videoLabel?.value = '';
     _segmentList.clear();
     segmentProgressList.clear();

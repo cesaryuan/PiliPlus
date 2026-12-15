@@ -35,5 +35,8 @@ class RankController extends GetxController
   Future<void> onRefresh() => controller.onRefresh();
 
   @override
+  void toTopAndRefresh() => controller.toTopAndRefresh();
+
+  @override
   Future<void> showRefresh() => controller.showRefresh();
 }

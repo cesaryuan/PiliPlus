@@ -2,7 +2,12 @@ part of 'package:PiliPlus/pages/live_room/controller.dart';
 
 mixin _LiveDataMixin on GetxController {
   final isLoaded = false.obs;
+  final isInPipMode = false.obs;
+  final isUnstartedRoom = false.obs;
 
+  bool get isControllerClosed => isClosed && !isInPipMode.value;
+
+  String get heroTag;
   int? ruid;
   int get roomId;
   late final int mid;
@@ -37,7 +42,9 @@ mixin _LiveDataMixin on GetxController {
 
   @override
   void onClose() {
-    danmakuController = null;
+    if (!isInPipMode.value) {
+      danmakuController = null;
+    }
     super.onClose();
   }
 }

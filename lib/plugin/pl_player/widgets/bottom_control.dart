@@ -18,6 +18,7 @@ class BottomControl extends StatelessWidget {
     required this.controller,
     required this.buildBottomControl,
     required this.videoDetailController,
+    this.isPipMode = false,
   });
 
   final double maxWidth;
@@ -26,61 +27,49 @@ class BottomControl extends StatelessWidget {
   final PlPlayerController controller;
   final ValueGetter<Widget> buildBottomControl;
   final VideoDetailController videoDetailController;
+  final bool isPipMode;
 
   void onDragStart(ThumbDragDetails duration) {
     feedBack();
-    controller.onSeekStart(duration.seconds);
+    controller
+      ..onDesktopProgressDragStart(duration.timeStamp)
+      ..onSeekStart(duration.seconds);
   }
 
   void onDragUpdate(ThumbDragDetails duration) {
+    controller.updateDesktopProgressPreviewFromDrag(duration.timeStamp);
     if (!controller.isFileSource && controller.showSeekPreview) {
       controller.updatePreviewIndex(duration.seconds);
-      if (controller.hoverDx != null) {
-        controller.hoverDx = duration.localPosition.dx;
-      }
     }
     controller.seekPosition.value = duration.seconds;
   }
 
   void onSeek(int milliseconds) {
     controller
-      ..hoverDx = null
       ..position.value = milliseconds ~/ 1000
       ..onSeekEnd()
       ..seekTo(Duration(milliseconds: milliseconds));
   }
 
-  void _onHover(double dx, int seconds) {
+  void _onHoverStart(ThumbDragDetails details) {
     if (animCtr.isAnimating) return;
-    if (controller.isSeeking.rawValue) return;
-    controller
-      ..hoverDx = dx
-      ..seekPosition.value = seconds
-      ..updatePreviewIndex(seconds);
+    controller.onDesktopProgressHoverStart(details.timeStamp);
   }
 
-  void _onExit() {
-    if (controller.isSeeking.rawValue || controller.hoverDx == null) {
-      return;
-    }
-    controller
-      ..hidePreview()
-      ..hideTaskControls();
+  void _onHoverUpdate(ThumbDragDetails details) {
+    if (animCtr.isAnimating) return;
+    controller.onDesktopProgressHoverUpdate(details.timeStamp);
   }
 
   @override
   Widget build(BuildContext context) {
     final colorScheme = ColorScheme.of(context);
+    final isDesktop = PlatformUtils.isDesktop;
     final primary = colorScheme.isLight
         ? colorScheme.inversePrimary
         : colorScheme.primary;
     final thumbGlowColor = primary.withAlpha(80);
     final bufferedBarColor = primary.withValues(alpha: 0.4);
-
-    final enableHover =
-        PlatformUtils.isDesktop &&
-        controller.showSeekPreview &&
-        !controller.isFileSource;
 
     return Padding(
       padding: const .symmetric(horizontal: 10, vertical: 12),
@@ -106,14 +95,24 @@ class BottomControl extends StatelessWidget {
                         bufferedBarColor: bufferedBarColor,
                         thumbColor: primary,
                         thumbGlowColor: thumbGlowColor,
-                        barHeight: 3.5,
-                        thumbRadius: 7,
+                        barHeight: desktopProgressBarHeight,
+                        thumbRadius: desktopProgressThumbRadius,
                         thumbGlowRadius: 25,
+                        minHeight: isDesktop
+                            ? desktopProgressInteractiveHeight
+                            : null,
                         onDragStart: onDragStart,
                         onDragUpdate: onDragUpdate,
                         onSeek: onSeek,
-                        onHover: enableHover ? _onHover : null,
-                        onExit: enableHover ? _onExit : null,
+                        onHoverStart: isDesktop
+                            ? _onHoverStart
+                            : null,
+                        onHoverUpdate: isDesktop
+                            ? _onHoverUpdate
+                            : null,
+                        onHoverEnd: isDesktop
+                            ? controller.onDesktopProgressHoverEnd
+                            : null,
                       ),
                     ),
                     if (controller.enableBlock &&
@@ -121,27 +120,78 @@ class BottomControl extends StatelessWidget {
                       Positioned(
                         left: 0,
                         right: 0,
-                        bottom: 5.25,
+                        bottom: isDesktop ? desktopProgressHoverPadding : 5.25,
                         child: SegmentProgressBar(
                           segments: videoDetailController.segmentProgressList,
                         ),
                       ),
-                    if (controller.showViewPoints &&
+                    if (!isPipMode &&
+                        controller.showViewPoints &&
                         videoDetailController.viewPointList.isNotEmpty &&
-                        videoDetailController.showVP.value)
-                      Padding(
-                        padding: const .only(bottom: 8.75),
-                        child: ViewPointSegmentProgressBar(
+                        !videoDetailController.showVP.value)
+                      Positioned(
+                        left: 0,
+                        right: 0,
+                        bottom: isDesktop ? desktopProgressHoverPadding : 5.25,
+                        child: ViewPointDividerBar(
                           segments: videoDetailController.viewPointList,
-                          onSeek: PlatformUtils.isDesktop
-                              ? controller.seekTo
-                              : null,
+                          progress: controller.duration.value > 0
+                              ? controller.position.value /
+                                    controller.duration.value
+                              : 0.0,
                         ),
                       ),
-                    if (videoDetailController.showDmTrendChart.value)
+                      if (!isPipMode &&
+                        controller.showViewPoints &&
+                        videoDetailController.viewPointList.isNotEmpty &&
+                        videoDetailController.showVP.value)
+                      if (isDesktop)
+                        Positioned(
+                          left: 0,
+                          right: 0,
+                          bottom: desktopProgressBarTopInset,
+                          child: ViewPointSegmentProgressBar(
+                            segments: videoDetailController.viewPointList,
+                            onSeek: (position) =>
+                                controller.seekTo(position),
+                          ),
+                        )
+                      else
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8.75),
+                          child: ViewPointSegmentProgressBar(
+                            segments: videoDetailController.viewPointList,
+                            onSeek: null,
+                          ),
+                        ),
+                    if (!isPipMode &&
+                        videoDetailController.showDmTrendChart.value)
                       if (videoDetailController.dmTrend.value?.dataOrNull
                           case final list?)
-                        buildDmChart(primary, list, videoDetailController, 4.5),
+                        buildDmChart(
+                          primary,
+                          list,
+                          videoDetailController,
+                          isDesktop ? desktopProgressDmChartOffset : 4.5,
+                          isDesktop,
+                        ),
+                    if (isDesktop)
+                      Positioned.fill(
+                        child: IgnorePointer(
+                          child: Obx(() {
+                            final hoverValue =
+                                controller.showDesktopProgressFeedback.value
+                                ? controller.desktopProgressHoverValue.value
+                                : null;
+                            return CustomPaint(
+                              painter: _DesktopProgressHoverPainter(
+                                hoverValue: hoverValue,
+                                color: primary,
+                              ),
+                            );
+                          }),
+                        ),
+                      ),
                   ],
                 ),
               ),
@@ -151,5 +201,71 @@ class BottomControl extends StatelessWidget {
         ],
       ),
     );
+  }
+}
+
+class _DesktopProgressHoverPainter extends CustomPainter {
+  const _DesktopProgressHoverPainter({
+    required this.hoverValue,
+    required this.color,
+  });
+
+  final double? hoverValue;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final value = hoverValue;
+    if (value == null) {
+      return;
+    }
+
+    const capRadius = desktopProgressBarHeight / 2;
+    final availableWidth = size.width - desktopProgressBarHeight;
+    final centerY = size.height / 2;
+    final hoverDx = value * availableWidth + capRadius;
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.fill;
+
+    const triangleHalfWidth = 4.5;
+    const triangleHeight = 5.0;
+    const gap = 4.0;
+
+    canvas
+      ..drawPath(
+        Path()
+          ..moveTo(
+            hoverDx - triangleHalfWidth,
+            centerY - gap - triangleHeight,
+          )
+          ..lineTo(
+            hoverDx + triangleHalfWidth,
+            centerY - gap - triangleHeight,
+          )
+          ..lineTo(hoverDx, centerY - gap)
+          ..close(),
+        paint,
+      )
+      ..drawPath(
+        Path()
+          ..moveTo(
+            hoverDx - triangleHalfWidth,
+            centerY + gap + triangleHeight,
+          )
+          ..lineTo(
+            hoverDx + triangleHalfWidth,
+            centerY + gap + triangleHeight,
+          )
+          ..lineTo(hoverDx, centerY + gap)
+          ..close(),
+        paint,
+      );
+  }
+
+  @override
+  bool shouldRepaint(covariant _DesktopProgressHoverPainter oldDelegate) {
+    return oldDelegate.hoverValue != hoverValue ||
+        oldDelegate.color != color;
   }
 }

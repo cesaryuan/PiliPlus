@@ -30,6 +30,7 @@ abstract final class ApiType {
       // progress
       Api.pgcInfo,
       Api.pugvInfo,
+      Api.playInfo,
 
       Api.ab2c,
       Api.liveRoomInfo,
@@ -107,13 +108,6 @@ abstract final class ApiType {
       Api.ogvUrl,
       Api.tvPlayUrl,
       Api.videoshot,
-    },
-    // 使用独立账号读取进度，拦截器会在发送前移除标记
-    AccountType.progress: {
-      '${Api.ugcUrl}#progress#',
-      '${Api.pgcUrl}#progress#',
-      '${Api.pugvUrl}#progress#',
-      '${Api.ogvUrl}#progress#',
     },
   };
 

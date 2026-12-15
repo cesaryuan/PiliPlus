@@ -41,9 +41,11 @@ class DlnaCastManager {
   bool isDraggingProgress = false;
 
   DLNADevice? activeDevice;
-  DlnaCastArgs? currentArgs;
+  final _currentArgs = Rxn<DlnaCastArgs>();
+
+  /// Source controlled by the remote, including changes on the same device.
+  DlnaCastArgs? get currentArgs => _currentArgs.value;
   double _seekBaseSec = 0;
-  String? _cachedDirectUrl;
   Timer? _pollTimer;
   bool _isPollingTick = false;
 
@@ -51,13 +53,10 @@ class DlnaCastManager {
   bool isCastingCid(int? cid) =>
       isCasting.value && cid != null && currentArgs?.cid == cid;
 
+  /// Resolves the selected source each time so switching live rooms cannot reuse an old URL.
   Future<String?> _fetchDirectUrl(DlnaCastArgs args) async {
-    if (_cachedDirectUrl != null && _cachedDirectUrl!.isNotEmpty) {
-      return _cachedDirectUrl;
-    }
     if (args.directUrl != null && args.directUrl!.isNotEmpty) {
-      _cachedDirectUrl = args.directUrl;
-      return _cachedDirectUrl;
+      return args.directUrl;
     }
     final cid = args.cid;
     final objectId = args.objectId;
@@ -74,8 +73,7 @@ class DlnaCastManager {
     if (res case Success(:final response)) {
       final first = response.durl?.firstOrNull;
       if (first != null && first.playUrls.isNotEmpty) {
-        _cachedDirectUrl = VideoUtils.getCdnUrl(first.playUrls);
-        return _cachedDirectUrl;
+        return VideoUtils.getCdnUrl(first.playUrls);
       }
       SmartDialog.showToast('官方直链不支持投屏');
       return null;
@@ -97,14 +95,13 @@ class DlnaCastManager {
     if (isConnecting.value) return;
     isConnecting.value = true;
 
-    final isNewVideo = currentArgs?.cid != args.cid;
-    if (isNewVideo) {
-      _cachedDirectUrl = args.directUrl;
-    }
+    final isNewVideo = !identical(currentArgs, args);
 
-    final effectiveTrackIdx = trackIndex ??
+    final effectiveTrackIdx =
+        trackIndex ??
         (isNewVideo ? args.initialTrackIndex : selectedTrackIndex.value);
-    final chosenMode = targetMode ??
+    final chosenMode =
+        targetMode ??
         (args.hasLocalStream
             ? (isCasting.value ? mode.value : DlnaCastMode.fmp4Proxy)
             : DlnaCastMode.officialDirect);
@@ -119,11 +116,12 @@ class DlnaCastManager {
     try {
       var effectiveMode = chosenMode;
       var seekBase = 0.0;
-      final desiredStart = startFromSec ??
+      final desiredStart =
+          startFromSec ??
           (isNewVideo
               ? ((args.initialPositionSec ?? 0) > 5
-                  ? args.initialPositionSec!
-                  : 0.0)
+                    ? args.initialPositionSec!
+                    : 0.0)
               : (currentPosSec.value > 5 ? currentPosSec.value : 0.0));
 
       String? videoUrl = args.videoUrl;
@@ -207,7 +205,7 @@ class DlnaCastManager {
       }
 
       if (kDebugMode) {
-        debugPrint('DLNA casting ($effectiveMode) URL: $castUrl');
+        debugPrint('DLNA casting ($effectiveMode)');
       }
 
       normalizeLegacyDlnaControlUrls(device);
@@ -219,12 +217,16 @@ class DlnaCastManager {
 
       await device.setUrl(castUrl, title: args.title ?? '');
       await device.play();
+      if (effectiveMode == DlnaCastMode.officialDirect) {
+        await DlnaProxyServer.instance.stop();
+        totalDurationSec.value = args.durationSec ?? 0;
+      }
 
       // Pause local player so phone does not render video while casting.
       args.onCastStarted?.call();
 
       activeDevice = device;
-      currentArgs = args;
+      _currentArgs.value = args;
       deviceKey.value = key;
       deviceName.value = device.info.friendlyName;
       title.value = args.title ?? '';
@@ -242,7 +244,11 @@ class DlnaCastManager {
       if (effectiveMode != DlnaCastMode.fmp4Proxy && desiredStart > 5) {
         unawaited(
           Future<void>.delayed(const Duration(seconds: 2), () async {
-            if (!isCasting.value || activeDevice != device) return;
+            if (!isCasting.value ||
+                activeDevice != device ||
+                !identical(currentArgs, args)) {
+              return;
+            }
             try {
               await device.seek(formatDlnaTime(desiredStart));
             } catch (_) {}
@@ -254,10 +260,8 @@ class DlnaCastManager {
       unawaited(_fetchInitialVolume(device));
 
       final toastMsg = switch (effectiveMode) {
-        DlnaCastMode.fmp4Proxy =>
-          '已开始高清代理投屏 (${trackLabel ?? '当前画质'})',
-        DlnaCastMode.hlsProxy =>
-          '已开始 HLS 高清投屏 (${trackLabel ?? '当前画质'})',
+        DlnaCastMode.fmp4Proxy => '已开始高清代理投屏 (${trackLabel ?? '当前画质'})',
+        DlnaCastMode.hlsProxy => '已开始 HLS 高清投屏 (${trackLabel ?? '当前画质'})',
         DlnaCastMode.officialDirect => '已开始官方直链投屏',
       };
       SmartDialog.showToast(toastMsg);
@@ -272,9 +276,9 @@ class DlnaCastManager {
     }
   }
 
+  /// Restart the active cast in another mode at its current position.
   Future<void> switchMode(DlnaCastMode nextMode) async {
     if (isConnecting.value || nextMode == mode.value) return;
-    mode.value = nextMode;
     final dev = activeDevice;
     final key = deviceKey.value;
     final args = currentArgs;
@@ -289,17 +293,20 @@ class DlnaCastManager {
     }
   }
 
+  /// Switch the active receiver to another DASH track at its current position.
   Future<void> switchTrack(int trackIndex) async {
     if (isConnecting.value) return;
     final dev = activeDevice;
     final key = deviceKey.value;
     final args = currentArgs;
-    if (args == null || trackIndex < 0 || trackIndex >= args.videoTracks.length) {
+    if (args == null ||
+        trackIndex < 0 ||
+        trackIndex >= args.videoTracks.length) {
       return;
     }
-    selectedTrackIndex.value = trackIndex;
-    qualityDesc.value = args.videoTracks[trackIndex].label;
-    if (dev != null && key != null && mode.value != DlnaCastMode.officialDirect) {
+    if (dev != null &&
+        key != null &&
+        mode.value != DlnaCastMode.officialDirect) {
       await castToDevice(
         key: key,
         device: dev,
@@ -325,6 +332,7 @@ class DlnaCastManager {
         activeDevice != device) {
       return;
     }
+    final source = currentArgs;
     _isPollingTick = true;
     try {
       final posXml = await device.position();
@@ -339,7 +347,11 @@ class DlnaCastManager {
         stateStr = extractDlnaXmlTag(transportXml, 'CurrentTransportState');
       } catch (_) {}
 
-      if (!isCasting.value || activeDevice != device) return;
+      if (!isCasting.value ||
+          activeDevice != device ||
+          !identical(source, currentArgs)) {
+        return;
+      }
 
       if (durSec != null && durSec > 0 && totalDurationSec.value <= 0) {
         totalDurationSec.value = durSec;
@@ -462,32 +474,41 @@ class DlnaCastManager {
     }
   }
 
+  /// Stop the receiver and release the LAN server even if the receiver disconnects.
   Future<void> stopCasting() async {
+    if (isConnecting.value) return;
+    isConnecting.value = true;
     _pollTimer?.cancel();
     _pollTimer = null;
 
-    if (currentPosSec.value > 0) {
-      currentArgs?.onCastProgressSync?.call(
-        Duration(milliseconds: (currentPosSec.value * 1000).round()),
-      );
-    }
-
     try {
-      await activeDevice?.stop();
-    } catch (_) {
+      if (currentPosSec.value > 0) {
+        currentArgs?.onCastProgressSync?.call(
+          Duration(milliseconds: (currentPosSec.value * 1000).round()),
+        );
+      }
       try {
-        await activeDevice?.pause();
-      } catch (_) {}
+        await activeDevice?.stop();
+      } catch (_) {
+        try {
+          await activeDevice?.pause();
+        } catch (_) {}
+      }
+    } finally {
+      try {
+        await DlnaProxyServer.instance.stop();
+      } finally {
+        activeDevice = null;
+        _currentArgs.value = null;
+        deviceKey.value = null;
+        deviceName.value = '';
+        _seekBaseSec = 0;
+        isPlaying.value = false;
+        transportState.value = 'STOPPED';
+        isCasting.value = false;
+        isConnecting.value = false;
+      }
     }
-    await DlnaProxyServer.instance.stop();
-
-    activeDevice = null;
-    deviceKey.value = null;
-    deviceName.value = '';
-    _seekBaseSec = 0;
-    isPlaying.value = false;
-    transportState.value = 'STOPPED';
-    isCasting.value = false;
     SmartDialog.showToast('已停止投屏');
   }
 }

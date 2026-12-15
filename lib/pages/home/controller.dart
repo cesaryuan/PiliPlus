@@ -62,6 +62,11 @@ class HomeController extends GetxController
   @override
   Future<void> showRefresh() => controller.showRefresh();
 
+  @override
+  void toTopAndRefresh() {
+    controller.toTopAndRefresh();
+  }
+
   void setTabConfig() {
     final tabs = GStorage.setting.get(SettingBoxKey.tabBarSort) as List?;
     if (tabs != null) {

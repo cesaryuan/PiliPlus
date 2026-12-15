@@ -4,7 +4,7 @@ import 'package:PiliPlus/common/widgets/view_insets_safe_area.dart';
 import 'package:PiliPlus/common/widgets/view_sliver_safe_area.dart';
 import 'package:PiliPlus/pages/search/controller.dart' show DebounceStreamState;
 import 'package:PiliPlus/pages/setting/models/dm_settings.dart';
-import 'package:PiliPlus/pages/setting/models/dyn_settings.dart';
+import 'package:PiliPlus/pages/setting/models/dynamics_settings.dart';
 import 'package:PiliPlus/pages/setting/models/extra_settings.dart';
 import 'package:PiliPlus/pages/setting/models/model.dart';
 import 'package:PiliPlus/pages/setting/models/play_settings.dart';
@@ -34,10 +34,12 @@ class _SettingsSearchPageState
     ...extraSettings,
     ...dmSettings,
     ...replySettings,
-    ...dynSettings,
     ...privacySettings,
     ...recommendSettings,
+    ...dynamicsSettings,
     ...videoSettings,
+    ...dmSettings,
+    ...replySettings,
     ...playSettings,
     ...styleSettings,
   ];

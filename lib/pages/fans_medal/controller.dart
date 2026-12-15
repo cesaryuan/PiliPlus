@@ -9,6 +9,11 @@ import 'package:get/get.dart' show RxnInt;
 
 class FansMedalController
     extends CommonListController<FansMedalData, FansMedalItem> {
+  FansMedalController({this.roomId, this.targetId});
+
+  Object? roomId;
+  Object? targetId;
+
   final count = RxnInt();
 
   ConfigPlusData? config;
@@ -59,7 +64,7 @@ class FansMedalController
 
   @override
   Future<LoadingState<FansMedalData>> customGetData() =>
-      LiveHttp.fansMedalPanel(page: page);
+      LiveHttp.fansMedalPanel(page: page, roomId: roomId, targetId: targetId);
 
   Future<bool> onWear(FansMedalItem item, {bool refresh = true}) async {
     final res = await LiveHttp.wearFansMedal(medalId: item.uinfoMedal.id!);

@@ -1,5 +1,3 @@
-import 'package:PiliPlus/common/widgets/flutter/refresh_indicator.dart'
-    show RefreshIndicatorState;
 import 'package:PiliPlus/common/widgets/scroll_physics.dart' show ReloadMixin;
 import 'package:PiliPlus/http/loading_state.dart';
 import 'package:PiliPlus/http/member.dart';
@@ -17,7 +15,6 @@ import 'package:PiliPlus/utils/extension/dimension_ext.dart';
 import 'package:PiliPlus/utils/extension/iterable_ext.dart';
 import 'package:PiliPlus/utils/id_utils.dart';
 import 'package:PiliPlus/utils/page_utils.dart';
-import 'package:flutter/widgets.dart' show GlobalKey;
 import 'package:get/get.dart';
 
 class MemberVideoCtr
@@ -72,9 +69,6 @@ class MemberVideoCtr
   bool? hasPrev;
 
   @override
-  GlobalKey<RefreshIndicatorState>? refreshKey;
-
-  @override
   Future<void> onRefresh() {
     isLoadPrevious = false;
     firstAid = null;
@@ -90,9 +84,6 @@ class MemberVideoCtr
     super.onInit();
     if (isVideo) {
       fromViewAid = Get.parameters['from_view_aid'];
-      if (fromViewAid?.isNotEmpty ?? false) {
-        refreshKey = GlobalKey();
-      }
     }
     page = 0;
     queryData();

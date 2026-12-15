@@ -9,6 +9,8 @@ import 'package:PiliPlus/pages/common/slide/common_slide_page.dart';
 import 'package:PiliPlus/pages/video/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/utils/duration_utils.dart';
+import 'package:PiliPlus/utils/storage.dart';
+import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/scroll_offset_helper.dart';
 import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
@@ -92,7 +94,15 @@ class _ViewPointsPageState extends State<ViewPointsPage>
                 scale: 0.8,
                 child: Switch(
                   value: videoDetailController.showVP.value,
-                  onChanged: videoDetailController.showVP.call,
+                  onChanged: (value) {
+                    videoDetailController.showVP.call(value);
+                    if (plPlayerController?.tempPlayerConf != true) {
+                      GStorage.setting.put(
+                        SettingBoxKey.showViewPointsOverlay,
+                        value,
+                      );
+                    }
+                  },
                 ),
               ),
             ),

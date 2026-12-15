@@ -90,12 +90,14 @@ mixin _LiveDMMixin
 
   @override
   void onClose() {
-    messages.clear();
-    savedDanmaku?.clear();
-    savedDanmaku = null;
-    scrollController
-      ..removeListener(_scrollListener)
-      ..dispose();
+    if (!isInPipMode.value) {
+      messages.clear();
+      savedDanmaku?.clear();
+      savedDanmaku = null;
+      scrollController
+        ..removeListener(_scrollListener)
+        ..dispose();
+    }
     super.onClose();
   }
 }

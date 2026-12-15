@@ -8,7 +8,7 @@ mixin _LiveTraceMixin on GetxController, _LiveDataMixin {
       _liveTraceResp?.interval ?? LiveTraceResp.kInterval;
 
   Future<void> _initLiveTraceIfNeeded() async {
-    if (isClosed || !isLoaded.value || !heartbeat.isLogin) return;
+    if (isControllerClosed || !isLoaded.value || !heartbeat.isLogin) return;
     try {
       // id
       final ruid = this.ruid!;
@@ -27,7 +27,7 @@ mixin _LiveTraceMixin on GetxController, _LiveDataMixin {
       final liveBuvid = cookies
           .firstWhereOrNull((cookie) => cookie.name == 'LIVE_BUVID')
           ?.value;
-      if (isClosed) return;
+      if (isControllerClosed) return;
       if (liveBuvid == null) {
         Utils.reportError('liveTrace: null liveBuvid');
         return;
@@ -47,7 +47,7 @@ mixin _LiveTraceMixin on GetxController, _LiveDataMixin {
   }
 
   void _startLiveTraceTimer() {
-    if (_liveTraceReq == null || isClosed || _liveTraceTimer != null) {
+    if (_liveTraceReq == null || isControllerClosed || _liveTraceTimer != null) {
       return;
     }
     _liveTraceReq!.seqId = 0; // reset
@@ -75,7 +75,7 @@ mixin _LiveTraceMixin on GetxController, _LiveDataMixin {
             traceResp: _liveTraceResp!,
             heartbeat: heartbeat,
           );
-    if (isClosed) return;
+    if (isControllerClosed) return;
     if (res case Success(:final response)) {
       if (kDebugMode) logger.i('liveTraceResp: $response');
       // update interval

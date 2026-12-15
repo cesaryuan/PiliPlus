@@ -7,7 +7,7 @@ import 'package:PiliPlus/utils/storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
 
-/// 创建不依赖应用设置的账号，验证删除后的异步持久化行为
+/// Provide the device id that account persistence writes alongside credentials.
 LoginAccount _account() => LoginAccount(
   BiliCookieJar.fromJson({
     'DedeUserID': '123',
@@ -16,7 +16,6 @@ LoginAccount _account() => LoginAccount(
   'access-key',
   'refresh-token',
   {},
-  // 新版账号持久化会读取 buvid，测试显式提供以避免依赖未初始化的应用设置
   'test-buvid',
 );
 
@@ -24,7 +23,7 @@ void main() {
   late Directory tempDir;
 
   setUpAll(() async {
-    tempDir = await Directory.systemTemp.createTemp('piliplus-account-test-');
+    tempDir = await Directory.systemTemp.createTemp('pilinara-account-test-');
     Hive.init(tempDir.path);
     GStorage.regAdapter();
     Accounts.account = await Hive.openBox<LoginAccount>('account');

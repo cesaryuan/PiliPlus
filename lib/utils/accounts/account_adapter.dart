@@ -17,7 +17,7 @@ class LoginAccountAdapter extends TypeAdapter<LoginAccount> {
       fields[0] as DefaultCookieJar,
       fields[1] as String?,
       fields[2] as String?,
-      (fields[3] as List?)?.cast<AccountType>().toSet(),
+      (fields[3] as List?)?.whereType<AccountType>().toSet(),
       fields[4] as String?,
     );
   }

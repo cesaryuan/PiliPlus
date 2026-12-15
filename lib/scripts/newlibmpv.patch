@@ -1,0 +1,145 @@
+diff --git a/lib/plugin/pl_player/view/view.dart b/lib/plugin/pl_player/view/view.dart
+index 258cb795c..3e307ac39 100644
+--- a/lib/plugin/pl_player/view/view.dart
++++ b/lib/plugin/pl_player/view/view.dart
+@@ -1111,7 +1111,7 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
+     );
+     maskController.frame.addListener(driver.update);
+     _transformationController.addListener(driver.update);
+-    videoController.rect.addListener(driver.update);
++    videoController.size.addListener(driver.update);
+     _maskSubscriptions.addAll([
+       plPlayerController.videoFit.listen((_) => driver.update()),
+       plPlayerController.flipX.listen((_) => driver.update()),
+@@ -1126,7 +1126,7 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
+     widget.videoDetailController?.danmakuMaskController.frame
+         .removeListener(driver.update);
+     _transformationController.removeListener(driver.update);
+-    videoController.rect.removeListener(driver.update);
++    videoController.size.removeListener(driver.update);
+     for (final subscription in _maskSubscriptions) {
+       subscription.cancel();
+     }
+@@ -1136,18 +1136,21 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
+ 
+   DanmakuMaskInputs? _readDanmakuMaskInputs() {
+     if (widget.isPipMode) return null;
+-    final rect = videoController.rect.value;
+-    // media_kit 在无画面时给 1×1 的 rect（SimpleVideo 用同一判据盖 fill 色）
+-    if (rect == null || rect.isEmpty || (rect.width <= 1 && rect.height <= 1)) {
++    final size = videoController.size.value;
++    // media_kit@upstream 使用 (width, height) 替代 rect，无画面时给 1×1
++    if (size == null ||
++        size.$1 <= 0 ||
++        size.$2 <= 0 ||
++        (size.$1 <= 1 && size.$2 <= 1)) {
+       return null;
+     }
+     final viewport = Size(widget.maxWidth, widget.maxHeight);
+     final videoFit = plPlayerController.videoFit.value;
+-    // 与 media_kit fork 的 SimpleVideo 盒子尺寸同式：rect/dpr，强制比例时宽 = 高 × 比例
+-    final height = rect.height / _devicePixelRatio;
++    // 与 media_kit fork 的 SimpleVideo 盒子尺寸同式：size/dpr，强制比例时宽 = 高 × 比例
++    final height = size.$2 / _devicePixelRatio;
+     final aspectRatio = videoFit.aspectRatio;
+     final videoSize = Size(
+-      aspectRatio == null ? rect.width / _devicePixelRatio : height * aspectRatio,
++      aspectRatio == null ? size.$1 / _devicePixelRatio : height * aspectRatio,
+       height,
+     );
+     final fit = DanmakuMaskGeometry.fittedBoxTransform(
+diff --git a/lib/plugin/pl_player/widgets/mpv_convert_webp.dart b/lib/plugin/pl_player/widgets/mpv_convert_webp.dart
+index 65ebdf090..47b39eab0 100644
+--- a/lib/plugin/pl_player/widgets/mpv_convert_webp.dart
++++ b/lib/plugin/pl_player/widgets/mpv_convert_webp.dart
+@@ -41,7 +41,6 @@ class MpvConvertWebp {
+   Future<void> _init() async {
+     final enableHA = Pref.enableHA;
+     _ctx = await Initializer.create(
+-      _mpv,
+       _onEvent,
+       options: {
+         'idle': 'once',
+@@ -51,8 +50,8 @@ class MpvConvertWebp {
+         'of': 'webp',
+         'ovc': 'libwebp_anim',
+         'ofopts': 'loop=0',
+-        'ovcopts': 'preset=${preset.flag}',
+-        if (enableHA) 'vo': 'gpu',
++        'ovcopts': 'preset=${preset.flag},compression_level=6',
++        'vf': 'fps=12',
+         if (enableHA) 'hwdec': '${Pref.hardwareDecoding},auto-copy', // transcode only support copy
+       },
+     );
+@@ -61,12 +60,7 @@ class MpvConvertWebp {
+       generated.mpv_event_id.MPV_EVENT_VIDEO_RECONFIG,
+       0,
+     );
+-    NativePlayer.setHeader(
+-      _mpv,
+-      _ctx,
+-      userAgent: BrowserUa.pc,
+-      referer: HttpString.baseUrl,
+-    );
++    _mpv.setHeader(_ctx, userAgent: BrowserUa.pc, referer: HttpString.baseUrl);
+     if (progress != null) {
+       _observeProperty('time-pos');
+     }
+@@ -77,7 +71,7 @@ class MpvConvertWebp {
+ 
+   void dispose() {
+     Initializer.dispose(_ctx);
+-    _mpv.mpv_terminate_destroy(_ctx);
++    Timer(const Duration(seconds: 5), () => _mpv.mpv_terminate_destroy(_ctx));
+     if (!_completer.isCompleted) _completer.complete(false);
+   }
+ 
+diff --git a/pubspec.yaml b/pubspec.yaml
+index be414c0b3..91aab6b8a 100644
+--- a/pubspec.yaml
++++ b/pubspec.yaml
+@@ -207,37 +207,37 @@ dependency_overrides:
+     git:
+       url: https://github.com/Starfallan/media-kit.git
+       path: media_kit
+-      ref: native
++      ref: upstream
+   media_kit_libs_android_video:
+     git:
+       url: https://github.com/Starfallan/media-kit.git
+       path: libs/android/media_kit_libs_android_video
+-      ref: native
++      ref: upstream
+   media_kit_libs_ios_video:
+     git:
+       url: https://github.com/Starfallan/media-kit.git
+       path: libs/ios/media_kit_libs_ios_video
+-      ref: native
++      ref: upstream
+   media_kit_libs_video:
+     git:
+       url: https://github.com/Starfallan/media-kit.git
+       path: libs/universal/media_kit_libs_video
+-      ref: native
++      ref: upstream
+   media_kit_libs_windows_video:
+     git:
+       url: https://github.com/Starfallan/media-kit.git
+       path: libs/windows/media_kit_libs_windows_video
+-      ref: native
++      ref: upstream
+   media_kit_native_event_loop:
+     git:
+       url: https://github.com/Starfallan/media-kit.git
+       path: media_kit_native_event_loop
+-      ref: native
++      ref: upstream
+   media_kit_video:
+     git:
+       url: https://github.com/Starfallan/media-kit.git
+       path: media_kit_video
+-      ref: native
++      ref: upstream
+ 
+ dev_dependencies:
+   flutter_test:

@@ -7,6 +7,7 @@ import 'package:PiliPlus/common/widgets/scaffold/simple_scaffold.dart';
 import 'package:PiliPlus/common/widgets/video_card/video_card_v.dart';
 import 'package:PiliPlus/http/loading_state.dart';
 import 'package:PiliPlus/pages/rcmd/controller.dart';
+import 'package:PiliPlus/pages/home/home_preview_scope.dart';
 import 'package:PiliPlus/utils/grid.dart';
 import 'package:PiliPlus/utils/platform_utils.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
@@ -36,7 +37,7 @@ class _RcmdPageState extends State<RcmdPage>
       margin: const .symmetric(horizontal: Style.safeSpace),
       decoration: const BoxDecoration(borderRadius: Style.mdRadius),
       child: refreshIndicator(
-        key: controller.refreshKey,
+        key: HomePreviewScope.of(context) ? null : controller.refreshKey,
         onRefresh: controller.onRefresh,
         child: CustomScrollView(
           controller: controller.scrollController,
@@ -85,6 +86,7 @@ class _RcmdPageState extends State<RcmdPage>
     ColorScheme colorScheme,
     LoadingState<List<dynamic>?> loadingState,
   ) {
+    final lastRefreshAt = controller.lastRefreshAt;
     return switch (loadingState) {
       Loading() => _buildSkeleton,
       Success(:final response) =>
@@ -92,11 +94,12 @@ class _RcmdPageState extends State<RcmdPage>
             ? SliverGrid.builder(
                 gridDelegate: gridDelegate,
                 itemBuilder: (context, index) {
-                  if (index == response.length - 1) {
+                  if (index == response.length - 1 &&
+                      Pref.rcmdLoadLimit == 0) {
                     controller.onLoadMore();
                   }
-                  if (controller.lastRefreshAt != null) {
-                    if (controller.lastRefreshAt == index) {
+                  if (lastRefreshAt != null) {
+                    if (lastRefreshAt == index) {
                       return GestureDetector(
                         onTap: () => controller
                           ..animateToTop()
@@ -116,7 +119,7 @@ class _RcmdPageState extends State<RcmdPage>
                         ),
                       );
                     }
-                    final actualIndex = index > controller.lastRefreshAt!
+                    final actualIndex = index > lastRefreshAt
                         ? index - 1
                         : index;
                     return VideoCardV(
@@ -141,7 +144,7 @@ class _RcmdPageState extends State<RcmdPage>
                     );
                   }
                 },
-                itemCount: controller.lastRefreshAt != null
+                itemCount: lastRefreshAt != null
                     ? response.length + 1
                     : response.length,
               )

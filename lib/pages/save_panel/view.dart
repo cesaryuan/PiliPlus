@@ -352,7 +352,8 @@ class _SavePanelState extends State<SavePanel> {
     final colorScheme = theme.colorScheme;
     final padding = MediaQuery.viewPaddingOf(context);
     final maxWidth = MediaQuery.sizeOf(context).shortestSide;
-    late final coverSize = MediaQuery.textScalerOf(context).scale(65);
+    const coverSize = 65.0;
+    late final coverHeight = MediaQuery.textScalerOf(context).scale(coverSize);
 
     final Widget child;
 
@@ -406,145 +407,153 @@ class _SavePanelState extends State<SavePanel> {
                   color: colorScheme.surface,
                   borderRadius: const .all(.circular(12)),
                 ),
-                child: AnimatedSize(
-                  curve: Curves.easeInOut,
-                  alignment: .topCenter,
-                  duration: const Duration(milliseconds: 255),
-                  child: Column(
-                    mainAxisSize: .min,
-                    crossAxisAlignment: .start,
-                    children: [
-                      IgnorePointer(child: child),
-                      if (cover?.isNotEmpty == true &&
-                          title?.isNotEmpty == true)
-                        Container(
-                          height: 81,
-                          margin: const .symmetric(horizontal: 12),
-                          padding: const .all(8),
-                          decoration: BoxDecoration(
-                            color: colorScheme.onInverseSurface,
-                            borderRadius: const .all(.circular(8)),
-                          ),
-                          child: Row(
-                            spacing: 10,
-                            children: [
-                              NetworkImgLayer(
-                                src: cover!,
-                                height: coverSize,
-                                width: coverType == .def16_9
-                                    ? coverSize * Style.aspectRatio16x9
-                                    : coverSize,
-                                quality: 100,
-                                borderRadius: const .all(.circular(6)),
-                              ),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: .start,
-                                  children: [
-                                    Expanded(
-                                      child: Text(
-                                        '$title\n',
-                                        maxLines: 2,
-                                        overflow: .ellipsis,
-                                      ),
-                                    ),
-                                    if (pubdate != null)
-                                      Text(
-                                        softWrap: false,
-                                        DateFormatUtils.format(
-                                          pubdate,
-                                          format: dateFormat,
-                                        ),
-                                        style: TextStyle(
-                                          color: colorScheme.outline,
-                                        ),
-                                      ),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      showBottom
-                          ? Stack(
-                              clipBehavior: .none,
+                // PopupRoute 没有 Material，显式继承主题字体供预览和截图使用。
+                child: DefaultTextStyle(
+                  style: TextTheme.of(context).bodyMedium!,
+                  child: AnimatedSize(
+                    curve: Curves.easeInOut,
+                    alignment: .topCenter,
+                    duration: const Duration(milliseconds: 255),
+                    child: Column(
+                      mainAxisSize: .min,
+                      crossAxisAlignment: .start,
+                      children: [
+                        IgnorePointer(child: child),
+                        if (cover?.isNotEmpty == true &&
+                            title?.isNotEmpty == true)
+                          Container(
+                            height: coverHeight + 16,
+                            margin: const .symmetric(horizontal: 12),
+                            padding: const .all(8),
+                            decoration: BoxDecoration(
+                              color: colorScheme.onInverseSurface,
+                              borderRadius: const .all(.circular(8)),
+                            ),
+                            child: Row(
+                              spacing: 10,
                               children: [
-                                if (uri.isNotEmpty)
-                                  Align(
-                                    alignment: .centerRight,
-                                    child: Row(
-                                      children: [
-                                        Expanded(
-                                          child: Column(
-                                            mainAxisSize: .min,
-                                            crossAxisAlignment: .end,
-                                            spacing: 4,
-                                            children: [
-                                              if (uname?.isNotEmpty == true)
-                                                Text(
-                                                  '@$uname',
-                                                  maxLines: 1,
-                                                  overflow: .ellipsis,
-                                                  style: TextStyle(
-                                                    color: colorScheme.primary,
-                                                  ),
-                                                ),
-                                              Text(
-                                                '识别二维码，$viewType$itemType',
-                                                textAlign: .end,
-                                                style: TextStyle(
-                                                  color: colorScheme
-                                                      .onSurfaceVariant,
-                                                ),
-                                              ),
-                                              Text(
-                                                DateFormatUtils.longFormatDs
-                                                    .format(.now()),
-                                                textAlign: .end,
-                                                style: TextStyle(
-                                                  fontSize: 13,
-                                                  color: colorScheme.outline,
-                                                ),
-                                              ),
-                                            ],
-                                          ),
+                                NetworkImgLayer(
+                                  src: cover!,
+                                  height: coverHeight,
+                                  width: coverType == .def16_9
+                                      ? coverSize * Style.aspectRatio16x9
+                                      : coverSize,
+                                  quality: 100,
+                                  borderRadius: const .all(.circular(6)),
+                                ),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: .start,
+                                    children: [
+                                      Expanded(
+                                        child: Text(
+                                          '$title\n',
+                                          maxLines: 2,
+                                          overflow: .ellipsis,
                                         ),
-                                        GestureDetector(
-                                          onTap: () => Utils.copyText(uri),
-                                          child: Container(
-                                            width: 88,
-                                            height: 88,
-                                            margin: const .all(12),
-                                            padding: const .all(3),
-                                            color: colorScheme.isDark
-                                                ? Colors.white
-                                                : colorScheme.surface,
-                                            child: PrettyQrView.data(
-                                              data: uri,
-                                              decoration:
-                                                  const PrettyQrDecoration(
-                                                    shape:
-                                                        PrettyQrSquaresSymbol(),
-                                                  ),
+                                      ),
+                                      if (pubdate != null)
+                                        FittedBox(
+                                          fit: .scaleDown,
+                                          alignment: .centerLeft,
+                                          child: Text(
+                                            softWrap: false,
+                                            DateFormatUtils.format(
+                                              pubdate,
+                                              format: dateFormat,
+                                            ),
+                                            style: TextStyle(
+                                              color: colorScheme.outline,
                                             ),
                                           ),
                                         ),
-                                      ],
-                                    ),
-                                  ),
-                                Align(
-                                  alignment: .centerLeft,
-                                  child: Image.asset(
-                                    Assets.logo2,
-                                    width: 100,
-                                    cacheWidth: 100.cacheSize(context),
-                                    color: colorScheme.onSurfaceVariant,
+                                    ],
                                   ),
                                 ),
                               ],
-                            )
-                          : const SizedBox(height: 12),
-                    ],
+                            ),
+                          ),
+                        showBottom
+                            ? Stack(
+                                clipBehavior: .none,
+                                children: [
+                                  if (uri.isNotEmpty)
+                                    Align(
+                                      alignment: .centerRight,
+                                      child: Row(
+                                        children: [
+                                          Expanded(
+                                            child: Column(
+                                              mainAxisSize: .min,
+                                              crossAxisAlignment: .end,
+                                              spacing: 4,
+                                              children: [
+                                                if (uname?.isNotEmpty == true)
+                                                  Text(
+                                                    '@$uname',
+                                                    maxLines: 1,
+                                                    overflow: .ellipsis,
+                                                    style: TextStyle(
+                                                      color: colorScheme.primary,
+                                                    ),
+                                                  ),
+                                                Text(
+                                                  '识别二维码，$viewType$itemType',
+                                                  textAlign: .end,
+                                                  style: TextStyle(
+                                                    color: colorScheme
+                                                        .onSurfaceVariant,
+                                                  ),
+                                                ),
+                                                Text(
+                                                  DateFormatUtils.longFormatDs
+                                                      .format(.now()),
+                                                  textAlign: .end,
+                                                  style: TextStyle(
+                                                    fontSize: 13,
+                                                    color: colorScheme.outline,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                          GestureDetector(
+                                            onTap: () => Utils.copyText(uri),
+                                            child: Container(
+                                              width: 88,
+                                              height: 88,
+                                              margin: const .all(12),
+                                              padding: const .all(3),
+                                              color: colorScheme.isDark
+                                                  ? Colors.white
+                                                  : colorScheme.surface,
+                                              child: PrettyQrView.data(
+                                                data: uri,
+                                                decoration:
+                                                    const PrettyQrDecoration(
+                                                      shape:
+                                                          PrettyQrSquaresSymbol(),
+                                                    ),
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  Align(
+                                    alignment: .centerLeft,
+                                    child: Image.asset(
+                                      Assets.logo2,
+                                      width: 100,
+                                      cacheWidth: 100.cacheSize(context),
+                                      color: colorScheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ],
+                              )
+                            : const SizedBox(height: 12),
+                      ],
+                    ),
                   ),
                 ),
               ),
